@@ -27,6 +27,8 @@ export function AuthForm({ mode, next, initialError, offline, oauthProviders = [
     error: initialError,
   });
   const isLogin = mode === "login";
+  // Switching between log in and sign up keeps where the player was headed (an invite's ?room=).
+  const carry = next && next !== "/play/iron-horizon" ? `?next=${encodeURIComponent(next)}` : "";
   const [showPassword, setShowPassword] = useState(false);
 
   if (state.checkEmail) return <CheckEmailCard email={state.checkEmail} reason="signup" />;
@@ -157,14 +159,14 @@ export function AuthForm({ mode, next, initialError, offline, oauthProviders = [
         {isLogin ? (
           <span>
             New here?{" "}
-            <Link href="/signup" className="text-foreground underline">
+            <Link href={`/signup${carry}`} className="text-foreground underline">
               Create an account
             </Link>
           </span>
         ) : (
           <span>
             Already enlisted?{" "}
-            <Link href="/login" className="text-foreground underline">
+            <Link href={`/login${carry}`} className="text-foreground underline">
               Log in
             </Link>
           </span>

@@ -8,7 +8,7 @@ import { SURVIVAL_MAP_INFO } from "@/game/world/maps/catalog";
 import { getMission } from "@/game/missions/campaign";
 import { coopMission } from "@/game/missions/coop";
 import { prefetchGameEngine } from "./prefetch-engine";
-import { LobbyView } from "./lobby-view";
+import { LobbyView, type LobbyNotice } from "./lobby-view";
 import type { PlayMode } from "./mode-summary";
 
 export type LobbyChoice = {
@@ -99,6 +99,7 @@ export function Lobby({
   notice,
   onBriefing,
   onChange,
+  social,
 }: {
   callsign: string;
   character: Character;
@@ -106,7 +107,9 @@ export function Lobby({
   /** Start a solo run (survival, range, or a mission when `mission` is set). */
   onDeploy: (c: LobbyChoice) => void;
   party: PartyActions;
-  notice?: string | null;
+  notice?: string | LobbyNotice | null;
+  /** Friends panel slot (components/social), beside "Party up". */
+  social?: React.ReactNode;
   /** Opens a mission's full briefing screen. */
   onBriefing?: (c: LobbyChoice, missionId: string) => void;
   /** Picks changed (saved by the host page). */
@@ -157,6 +160,7 @@ export function Lobby({
       worldUnavailable={party.unavailable}
       primary={{ label: "Play", onClick: play }}
       notice={notice}
+      social={social}
       loadout={{ primary: c.primary, secondary: c.secondary }}
       onLoadout={(p) => update({ ...c, ...p })}
     />

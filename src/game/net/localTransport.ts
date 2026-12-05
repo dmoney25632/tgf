@@ -3,7 +3,7 @@ import { Emitter, NET_EVENTS, type NetEvent, type NetTransport, type PeerMeta, t
 type Wire =
   | { t: "msg"; from: string; event: NetEvent; payload: unknown }
   | { t: "presence"; meta: PeerMeta }
-  | { t: "leave"; id: string };
+  | { t: "leave"; id: string; tab?: string };
 
 export type LocalTransportOptions = {
   /** Simulated one-way latency (ms) and ± jitter, to exercise interpolation. */
@@ -30,6 +30,8 @@ export class LocalTransport implements NetTransport {
   private readonly presence = new Emitter();
   private readonly statusHub = new Emitter();
   private readonly others = new Map<string, { meta: PeerMeta; seen: number }>();
+  /** Other tabs presenting our own id (keyed by tab nonce). */
+  private readonly dups = new Map<string, { meta: PeerMeta; seen: number }>();
   private meta: PeerMeta | null = null;
   private lastDelivery = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -54,13 +56,25 @@ export class LocalTransport implements NetTransport {
   private receive(w: Wire) {
     if (!w || typeof w !== "object") return;
     if (w.t === "presence") {
+      if (!w.meta) return;
+      if (w.meta.id === this.selfId) {
+        // Another tab on our id (a duplicated tab copies sessionStorage).
+        if (w.meta.tab === this.meta?.tab) return;
+        const isNew = !this.dups.has(w.meta.tab ?? "");
+        this.dups.set(w.meta.tab ?? "", { meta: w.meta, seen: performance.now() });
+        this.syncPresence();
+        if (isNew && this.meta) this.post({ t: "presence", meta: this.meta });
+        return;
+      }
       const isNew = !this.others.has(w.meta.id);
       this.others.set(w.meta.id, { meta: w.meta, seen: performance.now() });
       this.syncPresence();
       // Answer newcomers right away so they see us without waiting a beat.
-      if (isNew) this.post({ t: "presence", meta: this.meta! });
+      if (isNew && this.meta) this.post({ t: "presence", meta: this.meta });
     } else if (w.t === "leave") {
-      if (this.others.delete(w.id)) this.syncPresence();
+      if (w.id === this.selfId) {
+        if (this.dups.delete(w.tab ?? "")) this.syncPresence();
+      } else if (this.others.delete(w.id)) this.syncPresence();
     } else if (w.t === "msg" && (NET_EVENTS as readonly string[]).includes(w.event)) {
       const { latencyMs = 0, jitterMs = 0, loss = 0 } = this.opts;
       if (loss > 0 && (w.event === "s" || w.event === "snap") && Math.random() < loss) return;
@@ -101,10 +115,12 @@ export class LocalTransport implements NetTransport {
   private heartbeat() {
     const now = performance.now();
     let changed = false;
-    for (const [id, p] of this.others) {
-      if (now - p.seen > PRESENCE_TIMEOUT_MS) {
-        this.others.delete(id);
-        changed = true;
+    for (const map of [this.others, this.dups]) {
+      for (const [id, p] of map) {
+        if (now - p.seen > PRESENCE_TIMEOUT_MS) {
+          map.delete(id);
+          changed = true;
+        }
       }
     }
     if (this.meta) this.post({ t: "presence", meta: this.meta });
@@ -144,6 +160,10 @@ export class LocalTransport implements NetTransport {
     return list;
   }
 
+  selfDuplicates(): PeerMeta[] {
+    return [...this.dups.values()].map((p) => p.meta);
+  }
+
   onPresence(cb: (peers: PeerMeta[]) => void) {
     return this.presence.on("sync", (p) => cb(p as PeerMeta[]));
   }
@@ -157,12 +177,9 @@ export class LocalTransport implements NetTransport {
 
   close() {
     if (!this.bc) return;
-    this.post({ t: "leave", id: this.selfId });
+    this.post({ t: "leave", id: this.selfId, tab: this.meta?.tab });
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    if (this.inboxTimer !== null) clearTimeout(this.inboxTimer);
-    this.inboxTimer = null;
-    this.inbox.length = 0;
     if (this.inboxTimer !== null) clearTimeout(this.inboxTimer);
     this.inboxTimer = null;
     this.inbox.length = 0;

@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { ENABLED_OAUTH_PROVIDERS, isSupabaseConfigured } from "@/lib/supabase/config";
 import { getSiteUrl } from "@/lib/supabase/site-url";
@@ -12,6 +13,7 @@ import {
   validateNewPassword,
   type OAuthProvider,
 } from "@/lib/supabase/validation";
+import { NEXT_COOKIE, NEXT_COOKIE_MAX_AGE, confirmRedirectUrl } from "./redirects";
 
 export type AuthState = {
   error?: string;
@@ -74,12 +76,14 @@ export async function signup(_: AuthState, formData: FormData): Promise<AuthStat
   if (!rpcError && available === false) return { error: "That callsign is taken. Pick another.", fields };
 
   const site = await getSiteUrl();
+  // An invite (?room=) survives sign-up: the confirmation link lands in the party.
+  const next = safeNext(formData.get("next"));
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: {
       data: { callsign }, // copied into public.profiles by the handle_new_user trigger
-      emailRedirectTo: `${site}/auth/confirm?next=/play/iron-horizon`,
+      emailRedirectTo: confirmRedirectUrl(site, next),
     },
   });
   if (error) {
@@ -92,7 +96,10 @@ export async function signup(_: AuthState, formData: FormData): Promise<AuthStat
   }
 
   // Email confirmation turned off in the dashboard: already signed in.
-  if (data.session) redirect("/play/iron-horizon");
+  if (data.session) redirect(next);
+
+  // "Resend confirmation" only posts the email: remember where to land.
+  (await cookies()).set(NEXT_COOKIE, next, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: NEXT_COOKIE_MAX_AGE, path: "/" });
 
   // Note: for an email that already has an account Supabase returns a fake
   // success (no email sent) so accounts can't be enumerated. Same screen.
@@ -109,10 +116,11 @@ export async function resendConfirmation(_: AuthState, formData: FormData): Prom
 
   const supabase = await createClient();
   const site = await getSiteUrl();
+  const next = safeNext(formData.get("next") ?? (await cookies()).get(NEXT_COOKIE)?.value);
   const { error } = await supabase.auth.resend({
     type: "signup",
     email,
-    options: { emailRedirectTo: `${site}/auth/confirm?next=/play/iron-horizon` },
+    options: { emailRedirectTo: confirmRedirectUrl(site, next) },
   });
   // Only surface rate limits; anything else gets the generic reply so the
   // form can't be used to probe which emails are registered.

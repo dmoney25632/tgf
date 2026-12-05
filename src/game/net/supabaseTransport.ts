@@ -9,6 +9,9 @@ import { Emitter, NET_EVENTS, type NetEvent, type NetTransport, type PeerMeta, t
  */
 export const COOP_PRIVATE_CHANNELS = true;
 
+/** supabase-js retries forever; after this long reconnecting we call the link lost (it can still recover). */
+const LOST_AFTER_MS = 12_000;
+
 /**
  * Supabase Realtime transport: Broadcast for game traffic, Presence for the
  * roster, on topic `coop:<roomCode>`. supabase-js rejoins the channel by
@@ -23,7 +26,9 @@ export class SupabaseTransport implements NetTransport {
   private readonly statusHub = new Emitter();
   private meta: PeerMeta | null = null;
   private roster: PeerMeta[] = [];
+  private dups: PeerMeta[] = [];
   private joined = false;
+  private lostTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly client: SupabaseClient,
@@ -46,8 +51,13 @@ export class SupabaseTransport implements NetTransport {
     for (const ev of NET_EVENTS) ch.on("broadcast", { event: ev }, (m) => this.events.emit(ev, m.payload));
     ch.on("presence", { event: "sync" }, () => {
       const state = ch.presenceState<PeerMeta>();
-      this.roster = Object.values(state)
-        .map((list) => list[list.length - 1])
+      const mine = this.meta?.tab;
+      // Two tabs on one account share our presence key: keep our own entry
+      // in the roster and report the others so the lobby can explain.
+      const own = (state[this.selfId] ?? []).filter((m) => m && m.id);
+      this.dups = own.filter((m) => m.tab !== mine);
+      this.roster = Object.entries(state)
+        .map(([key, list]) => (key === this.selfId ? (list.find((m) => m.tab === mine) ?? list[list.length - 1]) : list[list.length - 1]))
         .filter((m): m is PeerMeta & { presence_ref: string } => Boolean(m && m.id));
       this.presence.emit("sync", this.roster);
     });
@@ -58,6 +68,7 @@ export class SupabaseTransport implements NetTransport {
       ch.subscribe((status, err) => {
         if (status === "SUBSCRIBED") {
           this.joined = true;
+          this.clearLost();
           this.setStatus("connected");
           if (this.meta) void ch.track(this.meta);
           if (!settled) {
@@ -67,6 +78,12 @@ export class SupabaseTransport implements NetTransport {
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           this.joined = false;
           this.setStatus(settled ? "reconnecting" : "error", err?.message);
+          if (settled && !this.lostTimer) {
+            this.lostTimer = setTimeout(() => {
+              this.lostTimer = null;
+              if (this.channel === ch && !this.joined) this.setStatus("error", "Connection lost");
+            }, LOST_AFTER_MS);
+          }
           if (!settled) {
             settled = true;
             reject(new Error(err?.message || `Realtime ${status.toLowerCase()}`));
@@ -77,6 +94,11 @@ export class SupabaseTransport implements NetTransport {
         }
       });
     });
+  }
+
+  private clearLost() {
+    if (this.lostTimer) clearTimeout(this.lostTimer);
+    this.lostTimer = null;
   }
 
   private setStatus(s: TransportStatus, detail?: string) {
@@ -103,6 +125,10 @@ export class SupabaseTransport implements NetTransport {
     return this.roster;
   }
 
+  selfDuplicates() {
+    return this.dups;
+  }
+
   onPresence(cb: (peers: PeerMeta[]) => void) {
     return this.presence.on("sync", (p) => cb(p as PeerMeta[]));
   }
@@ -118,6 +144,7 @@ export class SupabaseTransport implements NetTransport {
     const ch = this.channel;
     this.channel = null;
     this.joined = false;
+    this.clearLost();
     if (ch) {
       void ch.untrack().catch(() => {});
       void this.client.removeChannel(ch);

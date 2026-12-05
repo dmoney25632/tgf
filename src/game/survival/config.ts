@@ -121,6 +121,8 @@ export const ECONOMY = {
   botKillShare: 0.5,
   prices: { ammo: 250, armor: 300, grenade: 200, flashbang: 150, smoke: 120, botRevive: 500, radar: 1200 },
   armorPlate: 50,
+  /** Extra starting funds per wave already played: a later start wave, or joining a co-op match mid-run. */
+  catchUpPerWave: 650,
 };
 
 // ---------------------------------------------------------------------------

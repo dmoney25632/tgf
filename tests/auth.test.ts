@@ -13,6 +13,7 @@ import {
   validateEmail,
   validateNewPassword,
 } from "../src/lib/supabase/validation";
+import { confirmRedirectUrl, partyCodeIn } from "../src/app/(auth)/redirects";
 
 test("safeNext only allows same-site relative paths", () => {
   assert.equal(safeNext("/play/iron-horizon?x=1"), "/play/iron-horizon?x=1");
@@ -68,4 +69,19 @@ test("an unreachable Supabase is reported as such, not as signed out", () => {
   assert.equal(isUnreachableError(null), false);
   assert.match(authErrorMessage(network), /Can't reach the sign-in server/);
   assert.equal(loginErrorMessage("unreachable"), authErrorMessage(network));
+});
+
+test("invite links survive sign-in, sign-up and the confirmation email", () => {
+  const invite = "/play/iron-horizon?room=K7QX2";
+  assert.equal(safeNext(invite), invite);
+  // The confirm link carries `next` encoded; /auth/confirm reads it back intact.
+  const url = new URL(confirmRedirectUrl("https://tgf.example", invite));
+  assert.equal(url.pathname, "/auth/confirm");
+  assert.equal(safeNext(url.searchParams.get("next")), invite);
+  // Unsafe targets fall back to the game, never off-site.
+  assert.equal(new URL(confirmRedirectUrl("https://tgf.example", "//evil.com")).searchParams.get("next"), "/play/iron-horizon");
+  assert.equal(partyCodeIn(invite), "K7QX2");
+  assert.equal(partyCodeIn("/play/iron-horizon"), null);
+  assert.equal(partyCodeIn("/play/iron-horizon?room=<script>"), null);
+  assert.equal(partyCodeIn("https://evil.com/?room=K7QX2"), null);
 });

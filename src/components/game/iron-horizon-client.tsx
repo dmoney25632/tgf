@@ -13,6 +13,13 @@ import { saveMatch } from "@/app/play/[gameId]/actions";
 import { matchReport } from "@/game/core/matchReport";
 import { resolveWeaponId } from "@/game/weapons/weapons";
 import { DEFAULT_CHOICE, Lobby, type LobbyChoice, type PartyActions } from "./lobby";
+import type { LobbyNotice } from "./lobby-view";
+import { PartyProvider, type PartyContextValue, type PartyInfo } from "@/components/coop/party-context";
+import { useFriendsService } from "@/components/social/use-friends";
+import { FriendsButton } from "@/components/social/friends-button";
+import { InviteToast } from "@/components/social/invite-toast";
+import { myPresence, type MyParty } from "@/game/net/friends";
+import { BUILD_ID } from "@/game/net/partyState";
 import { makeRoomCode, normalizeRoomCode } from "@/game/net/transport";
 import { loadCharacter, type Character } from "@/game/character";
 import { OPERATORS } from "@/game/survival/config";
@@ -68,19 +75,35 @@ export function IronHorizonClient({
   callsign,
   userId = null,
   partyTransport = null,
+  social,
 }: {
   callsign: string;
   /** Account id for online parties (null for the offline guest). */
   userId?: string | null;
   /** How parties connect; null = parties unavailable (guest on a live deployment). */
   partyTransport?: "supabase" | "local" | null;
+  /**
+   * Overrides the built-in Friends button beside the party controls (lobby and
+   * party screen). Anything here can read the party through useParty().
+   */
+  social?: React.ReactNode;
 }) {
   const [choice, setChoice] = useState<LobbyChoice | null>(null);
   const [character, setCharacter] = useState<Character | null>(null);
   const [inGame, setInGame] = useState(false);
   const [run, setRun] = useState(0);
   const [party, setParty] = useState<{ code: string; host: boolean; world?: boolean; key: number } | null>(null);
-  const [partyNotice, setPartyNotice] = useState<string | null>(null);
+  const [partyNotice, setPartyNotice] = useState<LobbyNotice | null>(null);
+  /** The live party (from CoopApp), for the friends panel and the URL. */
+  const [partyInfo, setPartyInfo] = useState<PartyInfo | null>(null);
+  const myParty: MyParty | null = party && partyInfo ? { code: partyInfo.code, players: partyInfo.players, max: partyInfo.max } : null;
+  // Mounted for the whole visit (matches included) so friends keep seeing where you are.
+  const friends = useFriendsService({
+    userId,
+    callsign,
+    partyTransport,
+    status: myPresence({ party: myParty, inMatch: inGame || !!partyInfo?.inMatch, build: BUILD_ID }),
+  });
   // Missions screen. Entry hooks: the lobby's "Missions" button and /play/iron-horizon?mission=<id>.
   const [missions, setMissions] = useState(false);
 
@@ -103,6 +126,13 @@ export function IronHorizonClient({
       setCharacter(ch);
       setChoice(room ? { ...restored, mode: "survival" } : mission ? { ...restored, mission } : restored);
       if (room && partyTransport) setParty({ code: room, host: false, key: Date.now() });
+      else if (room)
+        // No parties for a guest here: keep the invite through sign-in.
+        setPartyNotice({
+          text: `Sign in to join party ${room}`,
+          tone: "info",
+          actions: [{ label: "Sign in", href: `/login?next=${encodeURIComponent(`${window.location.pathname}?room=${room}`)}` }],
+        });
       else if (mission) setMissions(true);
     });
   }, [partyTransport]);
@@ -126,97 +156,141 @@ export function IronHorizonClient({
 
   const leaveParty = useCallback((reason: string | null) => {
     setParty(null);
-    setPartyNotice(reason);
+    setPartyInfo(null);
+    setPartyNotice(reason ? { text: reason, tone: "error" } : null);
     // Drop ?room= so a reload doesn't rejoin a party you just left.
     if (window.location.search.includes("room=")) window.history.replaceState(null, "", window.location.pathname);
   }, []);
 
-  if (!choice || !character) return <div data-covers-backdrop className="fixed inset-0 bg-black" aria-busy="true" />;
+  // In a party, the URL carries ?room=CODE (host included): a reload rejoins, and the host takes the room back.
+  const onParty = useCallback((p: PartyInfo | null) => {
+    setPartyInfo((cur) => (cur && p && cur.code === p.code && cur.players === p.players && cur.isHost === p.isHost && cur.public === p.public && cur.inMatch === p.inMatch ? cur : p));
+    if (!p) return;
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("room") === p.code) return;
+    q.set("room", p.code);
+    q.delete("mission");
+    window.history.replaceState(null, "", `${window.location.pathname}?${q}`);
+  }, []);
 
-  if (party && partyTransport) {
-    return (
-      <CoopApp
-        key={party.key}
-        userId={partyTransport === "local" ? null : userId}
-        callsign={callsign}
-        transport={partyTransport}
-        start={{ code: party.code, host: party.host, world: party.world }}
-        initialLoadout={{ operator: choice.operator, primary: choice.primary, secondary: choice.secondary, look: choice.look }}
-        initialRoom={{ difficulty: choice.difficulty, waveTarget: choice.waveTarget, startWave: choice.startWave, missionId: choice.mission, mapId: choice.map }}
-        onLeave={leaveParty}
-      />
-    );
-  }
-
-  const partyActions: PartyActions = {
-    unavailable: partyTransport ? null : "Sign in with an account to play online.",
-    onWorld: (c) => enterParty("", false, c, true),
-    onCreate: (c) => enterParty(makeRoomCode(), true, c),
-    onJoin: (code, c) => enterParty(code, false, c),
+  const unavailable = partyTransport ? null : "Sign in with an account to play online.";
+  const joinParty = (code: string) => {
+    const c = normalizeRoomCode(code);
+    if (!c || !choice || !partyTransport || (party && partyInfo?.code === c)) return;
+    setInGame(false);
+    setMissions(false);
+    enterParty(c, false, { ...choice, mode: "survival", mission: undefined });
+  };
+  const socialSlot = social ?? (
+    <FriendsButton service={friends} onJoin={joinParty} myParty={myParty} signInHref={`/login?next=${encodeURIComponent("/play/iron-horizon")}`} />
+  );
+  const partyCtx: PartyContextValue = {
+    party: party ? partyInfo : null,
+    unavailable,
+    joinParty,
+    createParty: () => {
+      if (!party && choice && partyTransport) enterParty(makeRoomCode(), true, { ...choice, mode: "survival" });
+    },
   };
 
-  const launch = (c: LobbyChoice) => {
-    saveLobby({ ...c, mission: undefined });
-    setChoice(c);
-    setRun((r) => r + 1);
-    setInGame(true);
+  const screen = (): React.ReactNode => {
+    if (!choice || !character) return <div data-covers-backdrop className="fixed inset-0 bg-black" aria-busy="true" />;
+
+    if (party && partyTransport) {
+      return (
+        <CoopApp
+          key={party.key}
+          userId={partyTransport === "local" ? null : userId}
+          callsign={callsign}
+          transport={partyTransport}
+          start={{ code: party.code, host: party.host, world: party.world }}
+          initialLoadout={{ operator: choice.operator, primary: choice.primary, secondary: choice.secondary, look: choice.look }}
+          initialRoom={{ difficulty: choice.difficulty, waveTarget: choice.waveTarget, startWave: choice.startWave, missionId: choice.mission, mapId: choice.map }}
+          onLeave={leaveParty}
+          onParty={onParty}
+          social={socialSlot}
+        />
+      );
+    }
+
+    const partyActions: PartyActions = {
+      unavailable,
+      onWorld: (c) => enterParty("", false, c, true),
+      onCreate: (c) => enterParty(makeRoomCode(), true, c),
+      onJoin: (code, c) => enterParty(code, false, c),
+    };
+
+    const launch = (c: LobbyChoice) => {
+      saveLobby({ ...c, mission: undefined });
+      setChoice(c);
+      setRun((r) => r + 1);
+      setInGame(true);
+    };
+
+    if (!inGame && missions) {
+      return (
+        <MissionScreen
+          callsign={callsign}
+          initial={choice}
+          partyUnavailable={partyActions.unavailable}
+          onDeploy={launch}
+          onHostCoop={(c) => enterParty(makeRoomCode(), true, c)}
+          onBack={() => {
+            setMissions(false);
+            setChoice((c) => (c ? { ...c, mission: undefined } : c));
+            if (window.location.search.includes("mission=")) window.history.replaceState(null, "", window.location.pathname);
+          }}
+        />
+      );
+    }
+
+    if (!inGame) {
+      return (
+        <Lobby
+          callsign={callsign}
+          character={character}
+          initial={choice}
+          party={partyActions}
+          notice={partyNotice}
+          social={socialSlot}
+          onChange={saveLobby}
+          onBriefing={(c, id) => {
+            saveLobby(c);
+            setChoice({ ...c, mission: id });
+            setMissions(true);
+          }}
+          onDeploy={launch}
+        />
+      );
+    }
+
+    const mission = choice.mission ? getMission(choice.mission) : undefined;
+    return (
+      <GameView
+        key={run}
+        callsign={callsign}
+        choice={choice}
+        onAgain={() => setRun((r) => r + 1)}
+        onLobby={() => setInGame(false)}
+        extras={
+          mission
+            ? {
+                briefing: mission.briefing,
+                notes: mission.notes,
+                title: mission.title,
+                renderSummary: (s, saved, onAgain, onLobby) => <MissionDebrief s={s} saved={saved} callsign={callsign} mode="solo" squad={1} onAgain={onAgain} onLobby={onLobby} />,
+              }
+            : undefined
+        }
+      />
+    );
   };
 
-  if (!inGame && missions) {
-    return (
-      <MissionScreen
-        callsign={callsign}
-        initial={choice}
-        partyUnavailable={partyActions.unavailable}
-        onDeploy={launch}
-        onHostCoop={(c) => enterParty(makeRoomCode(), true, c)}
-        onBack={() => {
-          setMissions(false);
-          setChoice((c) => (c ? { ...c, mission: undefined } : c));
-          if (window.location.search.includes("mission=")) window.history.replaceState(null, "", window.location.pathname);
-        }}
-      />
-    );
-  }
-
-  if (!inGame) {
-    return (
-      <Lobby
-        callsign={callsign}
-        character={character}
-        initial={choice}
-        party={partyActions}
-        notice={partyNotice}
-        onChange={saveLobby}
-        onBriefing={(c, id) => {
-          saveLobby(c);
-          setChoice({ ...c, mission: id });
-          setMissions(true);
-        }}
-        onDeploy={launch}
-      />
-    );
-  }
-
-  const mission = choice.mission ? getMission(choice.mission) : undefined;
   return (
-    <GameView
-      key={run}
-      callsign={callsign}
-      choice={choice}
-      onAgain={() => setRun((r) => r + 1)}
-      onLobby={() => setInGame(false)}
-      extras={
-        mission
-          ? {
-              briefing: mission.briefing,
-              notes: mission.notes,
-              title: mission.title,
-              renderSummary: (s, saved, onAgain, onLobby) => <MissionDebrief s={s} saved={saved} callsign={callsign} mode="solo" squad={1} onAgain={onAgain} onLobby={onLobby} />,
-            }
-          : undefined
-      }
-    />
+    <PartyProvider value={partyCtx}>
+      {screen()}
+      <InviteToast service={friends} onJoin={joinParty} currentCode={party ? partyInfo?.code : null} hidden={inGame || !!partyInfo?.inMatch} />
+    </PartyProvider>
   );
 }
 

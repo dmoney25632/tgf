@@ -18,6 +18,20 @@ export type RoomSettings = {
 
 export type RosterEntry = { id: string; name: string; slot: number; operator: OperatorId; look?: CharacterLook };
 
+/** What the host publishes about the room (presence `room`). */
+export type RoomMeta = RoomSettings & {
+  status: "lobby" | "playing";
+  roster?: RosterEntry[];
+  matchId?: string;
+  /**
+   * Players the host has let in, host first, never more than NET.MAX_PLAYERS.
+   * The host decides, so a full room never depends on clocks agreeing across machines.
+   */
+  accepted?: string[];
+  /** Players the host removed; they are not let back in. */
+  kicked?: string[];
+};
+
 /** One player's presence payload (lobby roster + in-match liveness). */
 export type PeerMeta = {
   /** Auth user id (stable across reconnects). */
@@ -34,14 +48,20 @@ export type PeerMeta = {
   /** Public Main World room (matchmaking lists it). */
   public?: boolean;
   joinedAt: number;
+  /** Game build (partyState BUILD_ID); a party only plays together on one build. */
+  build?: string;
+  /** Per-tab nonce: tells two tabs on one account apart (their presence shares the id). */
+  tab?: string;
+  /** A stepping-down host names its successor here so every peer agrees on it. */
+  handoff?: string;
   /** Host only. */
-  room?: RoomSettings & { status: "lobby" | "playing"; roster?: RosterEntry[]; matchId?: string };
+  room?: RoomMeta;
 };
 
 export type TransportStatus = "connecting" | "connected" | "reconnecting" | "closed" | "error";
 
 /** Every broadcast event name the game uses (Realtime bindings must exist before subscribe). */
-export const NET_EVENTS = ["s", "snap", "launch", "bye"] as const;
+export const NET_EVENTS = ["s", "snap", "launch", "bye", "party"] as const;
 export type NetEvent = (typeof NET_EVENTS)[number];
 
 /**
@@ -59,8 +79,10 @@ export interface NetTransport {
   on(event: NetEvent, cb: (payload: unknown) => void): () => void;
   /** Publish / update our presence payload. */
   track(meta: PeerMeta): void;
-  /** Current roster including ourselves. */
+  /** Current roster including ourselves (one entry per id). */
   peers(): PeerMeta[];
+  /** Other connections (tabs) presenting our own id; they collapse into one roster entry. */
+  selfDuplicates(): PeerMeta[];
   onPresence(cb: (peers: PeerMeta[]) => void): () => void;
   onStatus(cb: (s: TransportStatus, detail?: string) => void): () => void;
   close(): void;

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { defaultNextFor, parseConfirmType, safeNext } from "@/lib/supabase/validation";
+import { NEXT_COOKIE } from "@/app/(auth)/redirects";
 
 /**
  * Landing route for links in Supabase auth emails (sign-up confirmation,
@@ -18,8 +19,19 @@ export async function GET(request: NextRequest) {
   const tokenHash = searchParams.get("token_hash");
   const type = parseConfirmType(searchParams.get("type"));
 
+  // Sign-up remembered where the player was headed (an invite's ?room=). The
+  // confirmation template carries a fixed `next`, so in the browser that
+  // signed up this wins; the cookie is spent either way.
+  const remembered = request.cookies.get(NEXT_COOKIE)?.value;
+  const signupLink = type === "email" || type === "signup";
+
   // Always redirect to a path on this origin (safeNext guarantees a relative path).
-  const go = (path: string) => NextResponse.redirect(new URL(path, request.nextUrl.origin));
+  const go = (path: string) => {
+    const res = NextResponse.redirect(new URL(path, request.nextUrl.origin));
+    if (remembered) res.cookies.delete(NEXT_COOKIE);
+    return res;
+  };
+  const landing = (fallback: string) => (signupLink && remembered ? safeNext(remembered, fallback) : safeNext(searchParams.get("next"), fallback));
   const fail = () => go("/login?error=link");
 
   if (!isSupabaseConfigured) return go("/login");
@@ -29,7 +41,7 @@ export async function GET(request: NextRequest) {
   if (tokenHash && type) {
     const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash });
     if (error) return fail();
-    return go(safeNext(searchParams.get("next"), defaultNextFor(type)));
+    return go(landing(defaultNextFor(type)));
   }
 
   // Fallback: the default Supabase templates ({{ .ConfirmationURL }}) verify
@@ -39,7 +51,7 @@ export async function GET(request: NextRequest) {
   if (code) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (error) return fail();
-    return go(safeNext(searchParams.get("next")));
+    return go(landing("/play/iron-horizon"));
   }
 
   return fail();

@@ -54,11 +54,20 @@ The loading screen follows real asset downloads through `ui/LoadProgress.ts`. Sh
 - **Authority:** the host owns the simulation (`CoopSurvivalNet.ts`). Clients predict their own movement and shooting, and the host validates hits (`hitValidation.ts`). Remote players and enemies are interpolated (`interpolation.ts`).
 - **Wire format:** `protocol.ts` and `codec.ts`. Weapons and enemy types travel as **indices**, so new entries must be appended to the end of their tables.
 
+## Friends and presence
+
+- **Service:** `net/friends.ts` defines `FriendsService` (list, add by callsign, accept, decline, remove, invite to party, incoming invites, `setMyStatus`) plus the pure helpers the UI and tests use. There are two implementations:
+  - `friendsSupabase.ts` calls the RPCs from `20261205000000_friends.sql`. Each player tracks their presence (`online`, `in_party` with code and head count, `in_match`) on their own private Realtime topic `user:<id>` and subscribes, presence only, to each accepted friend's topic (capped at `MAX_PRESENCE_SUBSCRIPTIONS`).
+  - `LocalFriends` (same file as the interface) uses a `BroadcastChannel` named `tgf-friends`: every other open tab is a "nearby (dev)" friend. It follows `page.tsx`'s party rule (offline guest, never in production) through `friendsKind()`.
+- **Database:** `friendships` holds one row per pair (`user_low < user_high`), pending or accepted, readable by either player. `party_invites` rows can only be created between accepted friends by `send_party_invite()`; a trigger delivers each one with `realtime.send` as an `invite` broadcast on `user:<to_id>`, and another pokes both players with `friends` when a friendship changes, so open clients refetch `list_friends()`.
+- **Realtime RLS:** on `user:<uid>`, the owner may read and write Broadcast and Presence; accepted friends (`is_friend()`) may read Presence only, so invites stay private.
+- **UI:** `components/social/` has `useFriendsService()` (mounted once on the play page), `<FriendsPanel>` and `<InviteToast>`. Joining is the same `enterParty(code)` path as typing a room code.
+
 ## Data (Supabase)
 
 The browser uses only the publishable key; row-level security does the rest.
 
-- **Tables:** `profiles`, `player_stats`, `matches`, `loadouts`, `mission_runs`, `survival_bests`.
+- **Tables:** `profiles`, `player_stats`, `matches`, `loadouts`, `mission_runs`, `survival_bests`, `friendships`, `party_invites`.
 - **Writes:** only through the RPCs `record_match()` and `record_mission_run()`, which take the user from the JWT.
 - **Reads for boards:** public views and functions that expose only callsigns and totals.
 - **Server actions:** in `src/app/play/[gameId]/actions.ts`.

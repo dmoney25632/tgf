@@ -209,7 +209,7 @@ export class SurvivalGameMode implements GameMode {
       ctx.emit({ type: "map", open, via });
     });
     // Skipping ahead comes with the funds you'd have earned.
-    if ((config.startWave ?? 1) > 1) this.wallet.money += 650 * ((config.startWave ?? 1) - 1);
+    if ((config.startWave ?? 1) > 1) this.wallet.money += ECONOMY.catchUpPerWave * ((config.startWave ?? 1) - 1);
     this.reset();
     this.net?.attach(this, ctx, {
       shud: this.shud,

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Copy, LogOut, Pencil, Plus, Settings, Trophy, User, X } from "lucide-react";
+import { Check, ChevronRight, Copy, LogOut, Pencil, Plus, Settings, Share2, Trophy, User, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { WEAPONS, PRIMARY_IDS, SECONDARY_IDS, type WeaponId } from "@/game/weapons/weapons";
 import type { CharacterLook } from "@/game/character";
@@ -24,7 +24,23 @@ const ModePicker = preloadable(() => import("./mode-picker").then((m) => m.ModeP
 const sfxClick = () => uiSound("click");
 const sfxHover = () => uiSound("hover");
 
-export type LobbyMember = { id: string; name: string; role?: string; you?: boolean; host?: boolean; ready?: boolean };
+export type LobbyMember = {
+  id: string;
+  name: string;
+  role?: string;
+  you?: boolean;
+  host?: boolean;
+  ready?: boolean;
+  /** Replaces the ready pill (e.g. "Joining…", "Other version"). */
+  badge?: string;
+  /** Leader tools on this member (Kick, Make leader). */
+  actions?: { label: string; onClick: () => void }[];
+};
+
+/** A notice action: a handler, a link, or "open the join-by-code sheet". */
+export type LobbyAction = { label: string; onClick?: () => void; href?: string; invite?: boolean };
+/** Banner above the squad. Plain strings are errors. */
+export type LobbyNotice = { text: string; tone?: "info" | "warn" | "error"; actions?: LobbyAction[] };
 
 export type LobbyPrimary = { label: string; sub?: string; disabled?: boolean; onClick: () => void; muted?: boolean };
 
@@ -52,6 +68,7 @@ export function LobbyView({
   notice,
   loadout,
   onLoadout,
+  social,
 }: {
   callsign: string;
   look: CharacterLook;
@@ -61,8 +78,8 @@ export function LobbyView({
   maxPlayers: number;
   /** In a party: its code (null for Main World), label and leave action. */
   party?: { label: string; code: string | null; inviteUrl?: string; onLeave: () => void } | null;
-  /** Not in a party: start or join one. */
-  invite?: { unavailable: string | null; onCreate: () => void; onJoin: (code: string) => void } | null;
+  /** Not in a party: start or join one (`initialCode` prefills the code field). */
+  invite?: { unavailable: string | null; onCreate: () => void; onJoin: (code: string) => void; initialCode?: string } | null;
   mode: PlayMode;
   modeContext: ModeContext;
   /** Non-null: the mode card is read-only (party member, Main World), with this reason. */
@@ -73,9 +90,11 @@ export function LobbyView({
   primary: LobbyPrimary;
   /** Line under the play button (countdown, waiting for…). */
   status?: string | null;
-  notice?: string | null;
+  notice?: string | LobbyNotice | null;
   loadout: { primary: WeaponId; secondary: WeaponId };
   onLoadout: (patch: Partial<{ primary: WeaponId; secondary: WeaponId }>) => void;
+  /** Wiring point for the friends panel (components/social), shown beside the party controls. */
+  social?: React.ReactNode;
 }) {
   const [picker, setPicker] = useState(false);
   const [sheet, setSheet] = useState<null | "loadout" | "invite" | "settings">(null);
@@ -84,6 +103,7 @@ export function LobbyView({
   useGamepadNav(rootRef, { onStart: () => !primary.disabled && primary.onClick() }, !overlay);
   const m = describeMode(mode);
   const slots = Math.max(0, maxPlayers - 1 - members.length);
+  const n: LobbyNotice | null = typeof notice === "string" ? { text: notice, tone: "error" } : (notice ?? null);
   useEffect(() => whenIdle(ModePicker.preload), []);
 
   return (
@@ -111,7 +131,34 @@ export function LobbyView({
           </nav>
         </header>
 
-        {notice && <p className="mx-auto mt-4 w-full max-w-xl rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-center text-sm text-red-200">{notice}</p>}
+        {n && (
+          <div
+            role={n.tone === "info" ? "status" : "alert"}
+            className={cn("mx-auto mt-4 flex w-full max-w-xl flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-center text-sm", NOTICE_TONE[n.tone ?? "error"])}
+          >
+            <span>{n.text}</span>
+            {n.actions?.map((a) =>
+              a.href ? (
+                <Link key={a.label} href={a.href} onClick={sfxClick} className={noticeBtn}>
+                  {a.label}
+                </Link>
+              ) : (
+                <button
+                  key={a.label}
+                  type="button"
+                  onClick={() => {
+                    sfxClick();
+                    if (a.invite) setSheet("invite");
+                    a.onClick?.();
+                  }}
+                  className={noticeBtn}
+                >
+                  {a.label}
+                </button>
+              ),
+            )}
+          </div>
+        )}
 
         {/* Squad lineup: you in the middle, teammates / open slots beside you. */}
         <section className="mt-4 grid flex-1 grid-cols-1 items-center gap-4 md:grid-cols-[1fr_minmax(0,1.3fr)_1fr]" aria-label="Squad">
@@ -154,7 +201,8 @@ export function LobbyView({
                   <span className="font-mono text-[10px] tracking-[0.25em] text-neutral-500 uppercase">{party.label}</span>
                   {party.code && <span className="font-mono font-bold tracking-[0.25em]" data-testid="room-code">{party.code}</span>}
                 </span>
-                {party.inviteUrl && <CopyButton text={party.inviteUrl} />}
+                {party.code && <CopyButton text={party.code} label="Copy code" />}
+                {party.inviteUrl && <InviteButton url={party.inviteUrl} code={party.code} />}
                 <button type="button" onClick={() => (sfxClick(), party.onLeave())} className={cn(pillBtn, "text-neutral-400 hover:text-white")}>
                   <LogOut className="size-4" /> Leave
                 </button>
@@ -164,6 +212,7 @@ export function LobbyView({
                 <Plus className="size-4" /> Party up
               </button>
             ) : null}
+            {social}
           </div>
 
           <div className="grid w-full gap-2 md:w-[22rem]">
@@ -219,6 +268,7 @@ export function LobbyView({
       {sheet === "invite" && invite && (
         <InviteSheet
           {...invite}
+          key={invite.initialCode}
           onClose={() => setSheet(null)}
           onCreate={() => {
             setSheet(null);
@@ -235,25 +285,46 @@ export function LobbyView({
   );
 }
 
+const NOTICE_TONE = {
+  info: "border-white/15 bg-white/[0.05] text-neutral-200",
+  warn: "border-amber-300/30 bg-amber-400/10 text-amber-100",
+  error: "border-red-400/30 bg-red-500/10 text-red-200",
+} as const;
+const noticeBtn = "rounded-full border border-current/40 px-3 py-0.5 text-xs font-bold tracking-wide uppercase transition-colors hover:bg-white/10";
+
 const iconBtn = "grid h-9 w-9 place-items-center rounded-full text-neutral-400 transition-colors hover:bg-white/10 hover:text-white";
 const pillBtn = "inline-flex h-11 items-center gap-2 rounded-full border border-white/15 px-4 text-sm transition-colors hover:border-white/40";
 
 function Slot({ member, open, canInvite, onInvite }: { member?: LobbyMember; open: boolean; canInvite: boolean; onInvite: () => void }) {
   if (member) {
-    const ready = member.host || member.ready;
+    const ready = !member.badge && (member.host || member.ready);
     return (
       <div className="w-full rounded-2xl border border-white/15 bg-white/[0.04] px-3 py-3 md:w-56">
         <p className="truncate font-bold">{member.name}</p>
         <p className="truncate text-xs text-neutral-500">{member.role}</p>
         <p className={cn("mt-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold tracking-[0.15em] uppercase", ready ? "bg-white text-black" : "bg-white/10 text-neutral-400")}>
-          {member.host ? "Leader" : ready ? (
+          {member.badge ?? (member.host ? "Leader" : ready ? (
             <>
               <Check className="size-3" /> Ready
             </>
           ) : (
             "Not ready"
-          )}
+          ))}
         </p>
+        {!!member.actions?.length && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {member.actions.map((a) => (
+              <button
+                key={a.label}
+                type="button"
+                onClick={() => (sfxClick(), a.onClick())}
+                className="rounded-full border border-white/15 px-2 py-0.5 text-[10px] font-bold tracking-[0.1em] text-neutral-300 uppercase transition-colors hover:border-white/40 hover:text-white"
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -270,7 +341,7 @@ function Slot({ member, open, canInvite, onInvite }: { member?: LobbyMember; ope
   );
 }
 
-function CopyButton({ text }: { text: string }) {
+function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState(false);
   return (
     <button
@@ -285,7 +356,30 @@ function CopyButton({ text }: { text: string }) {
       className={pillBtn}
       title={text}
     >
-      {done ? <Check className="size-4" /> : <Copy className="size-4" />} {done ? "Copied" : "Invite link"}
+      {done ? <Check className="size-4" /> : <Copy className="size-4" />} {done ? "Copied" : label}
+    </button>
+  );
+}
+
+/** The system share sheet where there is one (phones), else copy the link. */
+function InviteButton({ url, code }: { url: string; code: string | null }) {
+  const [canShare, setCanShare] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setCanShare(typeof navigator.share === "function"), 0);
+    return () => window.clearTimeout(id);
+  }, []);
+  if (!canShare) return <CopyButton text={url} label="Invite link" />;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        sfxClick();
+        void navigator.share({ title: "Iron Horizon", text: code ? `Join my Iron Horizon party ${code}` : "Join my Iron Horizon party", url }).catch(() => {});
+      }}
+      className={pillBtn}
+      title={url}
+    >
+      <Share2 className="size-4" /> Invite
     </button>
   );
 }
@@ -355,8 +449,8 @@ function LoadoutSheet({ loadout, onChange, onClose }: { loadout: { primary: Weap
   );
 }
 
-function InviteSheet({ unavailable, onCreate, onJoin, onClose }: { unavailable: string | null; onCreate: () => void; onJoin: (code: string) => void; onClose: () => void }) {
-  const [code, setCode] = useState("");
+function InviteSheet({ unavailable, onCreate, onJoin, onClose, initialCode }: { unavailable: string | null; onCreate: () => void; onJoin: (code: string) => void; onClose: () => void; initialCode?: string }) {
+  const [code, setCode] = useState(initialCode ?? "");
   const [err, setErr] = useState<string | null>(null);
   return (
     <Sheet title="Party up" onClose={onClose}>

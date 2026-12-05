@@ -1,60 +1,97 @@
 "use client";
 
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buttonVariants } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-import { DIFFICULTY, OPERATORS, OPERATOR_IDS, type DifficultyId, type OperatorId } from "@/game/survival/config";
-import { PRIMARY_IDS, SECONDARY_IDS, WEAPONS, resolveWeaponId, type WeaponId } from "@/game/weapons/weapons";
-import { NET } from "@/game/net/protocol";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { OPERATORS } from "@/game/survival/config";
+import { resolveWeaponId } from "@/game/weapons/weapons";
 import { COOP_MAPS, coopMission } from "@/game/net/ids";
-import { ALL_MISSIONS } from "@/game/missions/campaign";
-
-/** Missions a party can run together (no escorts). */
-const COOP_MISSIONS = ALL_MISSIONS.filter((m) => coopMission(m.id)).sort((a, b) => b.index - a.index);
+import { makeRoomCode, type NetTransport, type PeerMeta, type RoomMeta, type RoomSettings, type TransportStatus } from "@/game/net/transport";
 import {
-  makeRoomCode, normalizeRoomCode,
-  type NetTransport, type PeerMeta, type RoomSettings, type RosterEntry,
-} from "@/game/net/transport";
+  BUILD_ID,
+  PARTY,
+  acceptLaunch,
+  currentHost,
+  duplicateTabVerdict,
+  joinVerdict,
+  launchRoster,
+  nextAccepted,
+  partyMembers,
+  readControl,
+  rosterEntries,
+  shouldClaimHost,
+  shouldStepDown,
+  startState,
+  type JoinVerdict,
+  type PartyControl,
+  type PartyInfo,
+} from "@/game/net/partyState";
 import { CoopGame, type CoopLaunch, type CoopLoadout } from "./coop-game";
-import { LobbyView, type LobbyPrimary } from "@/components/game/lobby-view";
+import { NET_END_TEXT, matchJoinState, requestLateJoin, type NetEndReason } from "@/game/net/lateJoin";
+import { LobbyView, type LobbyMember, type LobbyNotice, type LobbyPrimary } from "@/components/game/lobby-view";
 import type { PlayMode } from "@/components/game/mode-summary";
 import { defaultCharacter } from "@/game/character";
-import { WORLD_CHANNEL, WORLD_COUNTDOWN_MS, WORLD_SCAN_MS, listingMeta, pickWorldRoom, readListings } from "@/game/net/world";
+import {
+  WORLD_CHANNEL,
+  WORLD_COUNTDOWN_MS,
+  WORLD_RECHECK_MS,
+  WORLD_SCAN_MS,
+  firstSync,
+  listingMeta,
+  rankWorldRooms,
+  readListings,
+  worldMergeTarget,
+  type WorldListing,
+} from "@/game/net/world";
 
 const LOADOUT_KEY = "tgf.iron-horizon.coop";
+/** Offline dev: one player id per tab, kept across reloads so a reload rejoins as the same player. */
+const DEV_ID_KEY = "tgf.coop.dev-id";
+/** The party this tab hosted, so a reload takes the room back (sessionStorage: per tab). */
+const HOSTED_KEY = "tgf.coop.hosted";
 const DEFAULT_SETTINGS: RoomSettings = { mapId: COOP_MAPS[0]?.id ?? "brennhollow", difficulty: "regular", waveTarget: 10, startWave: 1 };
 const DEFAULT_LOADOUT: CoopLoadout = { operator: "ridge", primary: "m4a1", secondary: "m9" };
-const JOIN_TIMEOUT_MS = 4500;
 
-type Stage = "menu" | "connecting" | "lobby" | "game";
-type MatchStatus = { status: "lobby" | "playing"; roster?: RosterEntry[]; matchId?: string };
+type Stage = "connecting" | "joining" | "lobby" | "game" | "failed";
+type MatchStatus = { status: "lobby" | "playing"; roster?: RoomMeta["roster"]; matchId?: string };
+type Failure = { text: string; code: string; world?: boolean };
+type Hosted = { code: string; settings: RoomSettings; public?: boolean };
 
 const rid = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => (b % 36).toString(36)).join("");
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const delay = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+const settingsOf = (r: RoomSettings): RoomSettings => ({ mapId: r.mapId, difficulty: r.difficulty, waveTarget: r.waveTarget, startWave: r.startWave, missionId: r.missionId });
 
-const Pill = ({ active, onClick, children, disabled }: { active: boolean; onClick: () => void; children: React.ReactNode; disabled?: boolean }) => (
-  <button
-    type="button"
-    disabled={disabled}
-    onClick={onClick}
-    className={cn(
-      "rounded-md border px-3 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-      active ? "border-white/70 bg-white/15 text-white" : "border-white/10 bg-white/[0.03] text-neutral-300 enabled:hover:border-white/25",
-    )}
-  >
-    {children}
-  </button>
-);
+function readHosted(): Hosted | null {
+  try {
+    const h = JSON.parse(window.sessionStorage.getItem(HOSTED_KEY) ?? "null") as Hosted | null;
+    return h && typeof h.code === "string" && h.settings ? h : null;
+  } catch {
+    return null;
+  }
+}
 
-const Label = ({ children }: { children: React.ReactNode }) => (
-  <p className="mb-2 font-mono text-[11px] tracking-[0.25em] text-neutral-500 uppercase">{children}</p>
-);
+function writeHosted(h: Hosted | null) {
+  try {
+    if (h) window.sessionStorage.setItem(HOSTED_KEY, JSON.stringify(h));
+    else window.sessionStorage.removeItem(HOSTED_KEY);
+  } catch {
+    // Storage blocked: a reload just won't reclaim the room.
+  }
+}
+
+const FAILURE_TEXT: Partial<Record<JoinVerdict, (code: string) => string>> = {
+  "not-found": (c) => `Party ${c} wasn't found. Check the code with your leader.`,
+  full: (c) => `Party ${c} is full (${PARTY.MAX} players).`,
+  timeout: (c) => `The leader of ${c} didn't let you in. Try again.`,
+  kicked: (c) => `You were removed from party ${c}.`,
+  launched: (c) => `Party ${c} already deployed.`,
+};
 
 /**
- * Co-op front end: create a room (short code) or join one, a roster with
- * ready states, host-picked map/difficulty, then everyone launches into the
- * same match. One transport lives for the whole visit (lobby → match →
- * lobby), so the room survives between matches.
+ * Online party: create (host) or join a room by code, or matchmake into a
+ * Main World squad. Every decision about who hosts, who's in and whether a
+ * launch is genuine comes from presence through game/net/partyState, so all
+ * peers agree. One transport lives for the whole visit (lobby → match →
+ * lobby), so the party survives between matches, a host leaving, and reloads.
  */
 export function CoopApp({
   userId,
@@ -66,28 +103,38 @@ export function CoopApp({
   initialLoadout,
   initialRoom,
   onLeave,
+  onParty,
+  social,
 }: {
   userId: string | null;
   callsign: string;
   transport: "supabase" | "local";
   /** Dev builds may opt into the loopback with ?transport=local even when Supabase is configured. */
   allowLocal?: boolean;
-  /** DEV harness: query-string overrides (autohost/autojoin/autolaunch/lag/jitter/loss) instead of the URL. */
+  /** DEV harness (/coop/dev): query-string overrides (autolaunch=N, autoready=1, lag/jitter/loss) instead of the URL. */
   devParams?: string;
-  /** Embedded in the main lobby: create (host) or join this party right away, no menu. `world` matchmakes into a public Main World squad instead. */
-  start?: { code: string; host: boolean; world?: boolean };
+  /** Create (host) or join this party right away. `world` matchmakes into a public Main World squad instead. */
+  start: { code: string; host: boolean; world?: boolean };
   /** Seed the loadout / host room settings from the main lobby picks. */
   initialLoadout?: CoopLoadout;
   initialRoom?: Partial<RoomSettings>;
-  /** Embedded: leaving the party (or failing to join) returns to the main lobby. */
+  /** Leaving the party returns to the main lobby. Without it, the party screen offers to rejoin. */
   onLeave?: (reason: string | null) => void;
+  /** The party as it changes (null while not in one): for the URL and the friends panel. */
+  onParty?: (party: PartyInfo | null) => void;
+  /** Friends panel slot, passed through to the lobby. */
+  social?: React.ReactNode;
 }) {
-  const [stage, setStage] = useState<Stage>("menu");
-  const [code, setCode] = useState("");
-  const [joinInput, setJoinInput] = useState("");
+  const [stage, setStage] = useState<Stage>("connecting");
+  const [code, setCode] = useState(start.code);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [isHost, setIsHost] = useState(false);
+  /** We hosted this room before a reload: take it back if nobody hosts. */
+  const [formerHost, setFormerHost] = useState(false);
   const [peers, setPeers] = useState<PeerMeta[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [dupes, setDupes] = useState<PeerMeta[]>([]);
+  const [netStatus, setNetStatus] = useState<TransportStatus>("connecting");
+  const [notice, setNotice] = useState<LobbyNotice | null>(null);
   const [loadout, setLoadout] = useState<CoopLoadout>(DEFAULT_LOADOUT);
   const [ready, setReady] = useState(false);
   const [settings, setSettings] = useState<RoomSettings>(() => ({
@@ -98,52 +145,63 @@ export function CoopApp({
     missionId: coopMission(initialRoom?.missionId)?.id,
   }));
   const [matchStatus, setMatchStatus] = useState<MatchStatus>({ status: "lobby" });
+  const [accepted, setAccepted] = useState<string[]>([]);
+  const [kicked, setKicked] = useState<string[]>([]);
+  const [handoff, setHandoff] = useState<string | null>(null);
   const [launch, setLaunch] = useState<CoopLaunch | null>(null);
   const [played, setPlayed] = useState<string[]>([]);
   const [identity, setIdentity] = useState<{ id: string; name: string } | null>(null);
-  const transportRef = useRef<NetTransport | null>(null);
+  const [tab] = useState(() => rid(8));
   const [joinedAt, setJoinedAt] = useState(0);
   const [transport, setTransport] = useState<NetTransport | null>(null);
+  const [directory, setDirectory] = useState<NetTransport | null>(null);
   const [useLocal, setUseLocal] = useState(kind === "local");
-  /** DEV harness (/coop/dev): auto host / join / ready / launch over the loopback. */
-  const [auto, setAuto] = useState<{ code: string; host: boolean; launchAt: number } | null>(null);
   /** Main World: this room is public (listed in the directory, launches on a countdown). */
-  const [isPublic, setIsPublic] = useState(false);
+  const [isPublic, setIsPublic] = useState(!!start.world);
   const [openedAt, setOpenedAt] = useState(0);
   const [now, setNow] = useState(0);
+  /** Asked the host for a slot in its running match; admitted at the next wave break. */
+  const [lateJoining, setLateJoining] = useState(false);
+
+  const transportRef = useRef<NetTransport | null>(null);
   const directoryRef = useRef<NetTransport | null>(null);
+  const codeRef = useRef(start.code);
+  const joinStartRef = useRef(0);
+  /** Last room the host published: a promoted peer carries its settings on. */
+  const lastHostRoomRef = useRef<RoomMeta | null>(null);
+  const hostGoneAtRef = useRef(0);
+  const worldQueueRef = useRef<WorldListing[]>([]);
+  const worldSkipRef = useRef(new Set<string>());
+  const mergeCheckedRef = useRef("");
+  const playerId = useRef<string | null>(null);
+  const lateCancelRef = useRef<(() => void) | null>(null);
 
-  useEffect(() => {
-    // Restore loadout + dev transport flag after mount (no window during SSR).
-    let saved = DEFAULT_LOADOUT;
+  const dev = useMemo(() => {
+    const q = new URLSearchParams(devParams ?? "");
+    return { harness: !!devParams, autoReady: q.get("autoready") === "1", launchAt: Number(q.get("autolaunch")) || 0 };
+  }, [devParams]);
+  /** The split-screen harness runs two players in one tab: they must not share per-tab storage. */
+  const persist = !dev.harness;
+
+  const selfId = () => {
+    if (playerId.current) return playerId.current;
+    if (userId) return (playerId.current = userId);
+    let id = "";
     try {
-      const raw = window.localStorage.getItem(LOADOUT_KEY);
-      if (initialLoadout) saved = initialLoadout;
-      else if (raw) saved = { ...DEFAULT_LOADOUT, ...(JSON.parse(raw) as Partial<CoopLoadout>) };
-      // Old saves may name retired weapons (vk7, marrow9…): map them onto the current library.
-      saved = { ...saved, primary: resolveWeaponId(saved.primary, "primary", DEFAULT_LOADOUT.primary), secondary: resolveWeaponId(saved.secondary, "secondary", DEFAULT_LOADOUT.secondary) };
+      if (persist) id = window.sessionStorage.getItem(DEV_ID_KEY) ?? "";
     } catch {
-      // Storage blocked: defaults.
+      // Storage blocked: a fresh id.
     }
-    const params = new URLSearchParams(devParams ?? window.location.search);
-    const local = kind === "local" || (allowLocal && params.get("transport") === "local");
-    const room = normalizeRoomCode(params.get("room") ?? "");
-    queueMicrotask(() => {
-      setLoadout(saved);
-      setUseLocal(local);
-      if (room) setJoinInput(room);
-      if (local) {
-        const h = normalizeRoomCode(params.get("autohost") ?? "");
-        const j = normalizeRoomCode(params.get("autojoin") ?? "");
-        if (h || j) setAuto({ code: (h ?? j)!, host: !!h, launchAt: Number(params.get("autolaunch")) || 0 });
+    if (!/^dev-[a-z0-9]{10}$/.test(id)) {
+      id = `dev-${rid(10)}`;
+      try {
+        if (persist) window.sessionStorage.setItem(DEV_ID_KEY, id);
+      } catch {
+        // ignore
       }
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- initialLoadout is a mount-time seed
-  }, [kind, allowLocal, devParams]);
-
-  const hostMeta = peers.find((p) => p.host) ?? null;
-  const roomSettings = isHost ? settings : (hostMeta?.room ?? DEFAULT_SETTINGS);
-  const others = peers.filter((p) => p.id !== identity?.id);
+    }
+    return (playerId.current = id);
+  };
 
   // ---- Presence payload -------------------------------------------------------
   const meta = useMemo<PeerMeta | null>(() => {
@@ -159,13 +217,22 @@ export function CoopApp({
       look: loadout.look,
       public: isPublic || undefined,
       joinedAt,
-      room: isHost ? { ...settings, ...matchStatus } : undefined,
+      build: BUILD_ID,
+      tab,
+      handoff: handoff ?? undefined,
+      room: isHost ? { ...settings, ...matchStatus, accepted, kicked: kicked.length ? kicked : undefined } : undefined,
     };
-  }, [identity, isHost, ready, loadout, settings, matchStatus, joinedAt, isPublic]);
+  }, [identity, isHost, ready, loadout, settings, matchStatus, joinedAt, isPublic, tab, handoff, accepted, kicked]);
+
+  /** Everyone, with our own entry always current (presence echoes lag a beat). */
+  const everyone = useMemo(() => (meta ? [meta, ...peers.filter((p) => p.id !== meta.id)] : peers), [meta, peers]);
+  const hostMeta = currentHost(everyone);
+  const roomSettings: RoomSettings = isHost ? settings : (hostMeta?.room ?? settings);
+  const others = everyone.filter((p) => p.id !== identity?.id);
 
   useEffect(() => {
-    if (meta && (stage === "lobby" || stage === "game")) transportRef.current?.track(meta);
-  }, [meta, stage]);
+    if (meta && (stage === "joining" || stage === "lobby" || stage === "game")) transport?.track(meta);
+  }, [meta, stage, transport]);
 
   useEffect(() => {
     try {
@@ -175,37 +242,11 @@ export function CoopApp({
     }
   }, [loadout]);
 
-  /** A launch for us arrived (or we rejoined a match): the join watchdog stands down. */
-  const launchSeenRef = useRef(false);
-  const leaveRoom = useCallback((reason: string | null = null) => {
-    transportRef.current?.close();
-    transportRef.current = null;
-    directoryRef.current?.close();
-    directoryRef.current = null;
-    setIsPublic(false);
-    setTransport(null);
-    setPeers([]);
-    setStage("menu");
-    setLaunch(null);
-    setIsHost(false);
-    setReady(false);
-    setMatchStatus({ status: "lobby" });
-    setError(reason);
-    onLeave?.(reason);
-  }, [onLeave]);
-
-  useEffect(
-    () => () => {
-      transportRef.current?.close();
-      directoryRef.current?.close();
-    },
-    [],
-  );
-
+  // ---- Transports ----------------------------------------------------------------
   const openTransport = async (roomCode: string, id: string): Promise<NetTransport> => {
-    if (useLocal) {
+    const q = new URLSearchParams(devParams ?? window.location.search);
+    if (kind === "local" || (allowLocal && q.get("transport") === "local")) {
       const { LocalTransport } = await import("@/game/net/localTransport");
-      const q = new URLSearchParams(devParams ?? window.location.search);
       return new LocalTransport(id, roomCode, { latencyMs: Number(q.get("lag")) || 0, jitterMs: Number(q.get("jitter")) || 0, loss: Number(q.get("loss")) || 0 });
     }
     // Loaded on demand: keeps supabase-js out of the lobby bundle.
@@ -216,137 +257,358 @@ export function CoopApp({
     return new SupabaseTransport(client, id, roomCode);
   };
 
-  const playerId = useRef<string | null>(null);
-  const selfId = () => (playerId.current ??= userId ?? `dev-${rid(10)}`);
+  const closeRoomTransport = () => {
+    const t = transportRef.current;
+    transportRef.current = null;
+    t?.close();
+  };
+  const closeDirectory = () => {
+    const d = directoryRef.current;
+    directoryRef.current = null;
+    d?.close();
+    setDirectory(null);
+  };
 
-  // ---- Connect --------------------------------------------------------------------
-  const connect = async (roomCode: string, host: boolean, publicRoom = false) => {
-    setError(null);
-    setStage("connecting");
-    const id = selfId();
-    // Two tabs on one machine share the offline guest name: tag them apart.
-    const name = userId ? callsign : `${callsign}-${rid(3).toUpperCase()}`;
-    try {
-      const t = await openTransport(roomCode, id);
-      transportRef.current = t;
-      // Presence heartbeats repeat the same roster: only re-render on a real change
-      // (a re-render here also re-renders the running match).
-      t.onPresence((list) => setPeers((cur) => (JSON.stringify(cur) === JSON.stringify(list) ? cur : [...list])));
-      t.on("launch", (p) => {
-        const l = p as CoopLaunch;
-        if (l && Array.isArray(l.roster) && l.roster.some((r) => r.id === id)) {
-          launchSeenRef.current = true;
-          setLaunch((cur) => cur ?? l);
-        }
-      });
-      await t.connect();
-      const joined = Date.now();
-      setJoinedAt(joined);
-      setTransport(t);
-      setIdentity({ id, name });
-      setIsHost(host);
-      setIsPublic(publicRoom);
-      setOpenedAt(joined);
-      setCode(roomCode);
-      // Private parties: joiners ready up themselves. Main World squads deploy on a timer.
-      setReady(!host && (publicRoom || !!auto));
-      setStage("lobby");
-      if (!host) {
-        window.setTimeout(() => {
-          const tr = transportRef.current;
-          // Already launched: a slow presence sync (busy main
-          // thread while the match loads) must not kick us out of a live match.
-          if (tr !== t || launchSeenRef.current) return;
-          const list = tr.peers();
-          const h = list.find((p) => p.host);
-          if (!h) leaveRoom(publicRoom ? "That squad just closed. Try Main World again." : `Room ${roomCode} not found. Check the code with your host.`);
-          else if (list.filter((p) => p.id !== id && p.joinedAt < joined).length >= NET.MAX_PLAYERS && h.room?.status !== "playing")
-            leaveRoom(`Room ${roomCode} is full (${NET.MAX_PLAYERS} players).`);
-        }, JOIN_TIMEOUT_MS);
-      }
-    } catch (e) {
-      transportRef.current?.close();
-      transportRef.current = null;
-      setStage("menu");
-      const msg = e instanceof Error ? e.message : "Couldn't connect.";
-      setError(msg);
-      onLeave?.(msg);
+  /** Back to a blank slate between rooms (all setters: safe from stale closures). */
+  const cancelLateJoin = () => {
+    lateCancelRef.current?.();
+    lateCancelRef.current = null;
+    setLateJoining(false);
+  };
+
+  const resetRoom = () => {
+    cancelLateJoin();
+    setTransport(null);
+    setPeers([]);
+    setDupes([]);
+    setLaunch(null);
+    setIsHost(false);
+    setFormerHost(false);
+    setReady(false);
+    setMatchStatus({ status: "lobby" });
+    setAccepted([]);
+    setKicked([]);
+    setHandoff(null);
+    setNotice(null);
+    setNetStatus("connecting");
+    lastHostRoomRef.current = null;
+    hostGoneAtRef.current = 0;
+  };
+
+  const fail = (text: string, roomCode: string, world = false) => {
+    closeRoomTransport();
+    closeDirectory();
+    resetRoom();
+    setFailure({ text, code: roomCode, world });
+    setStage("failed");
+  };
+
+  const leaveRoom = (reason: string | null = null) => {
+    closeRoomTransport();
+    closeDirectory();
+    resetRoom();
+    setIsPublic(false);
+    if (persist) writeHosted(null);
+    if (onLeave) onLeave(reason);
+    else {
+      setFailure({ text: reason ?? "You left the party.", code: codeRef.current });
+      setStage("failed");
     }
   };
 
-  // ---- Main World: find an open public squad, or open one -------------------------------
-  const joinWorld = async () => {
-    setError(null);
+  /** Take the host role, carrying the room's settings on (ours from before a reload, else the last host's). */
+  const becomeHost = (list: readonly PeerMeta[]) => {
+    const hosted = persist ? readHosted() : null;
+    const prev = currentHost(list)?.room ?? lastHostRoomRef.current;
+    const base = hosted?.code === codeRef.current ? hosted.settings : prev ? settingsOf(prev) : null;
+    if (base) setSettings((s) => ({ ...s, ...base }));
+    if (hosted?.code === codeRef.current && hosted.public) setIsPublic(true);
+    setIsHost(true);
+    setFormerHost(false);
+    setReady(true);
+    setMatchStatus({ status: "lobby" });
+    setAccepted([]);
+    setKicked(prev?.kicked ?? []);
+    setHandoff(null);
+    setNotice({ text: "You're the party leader now.", tone: "info" });
+  };
+
+  // ---- Connect --------------------------------------------------------------------
+  const connect = async (roomCode: string, o: { host: boolean; publicRoom?: boolean; claim?: boolean }) => {
+    closeRoomTransport();
+    resetRoom();
+    setFailure(null);
     setStage("connecting");
+    setCode(roomCode);
+    codeRef.current = roomCode;
+    setIsPublic(!!o.publicRoom);
+    const id = selfId();
+    // Offline players share the guest name: tag them apart (stable per tab).
+    const name = userId ? callsign : `${callsign}-${id.slice(4, 7).toUpperCase()}`;
+    let t: NetTransport | null = null;
+    try {
+      t = await openTransport(roomCode, id);
+      const tr = t;
+      transportRef.current = tr;
+      // Presence heartbeats repeat the same roster: only re-render on a real change
+      // (a re-render here also re-renders the running match).
+      tr.onPresence((list) => {
+        if (transportRef.current !== tr) return;
+        setPeers((cur) => (sameJson(cur, list) ? cur : [...list]));
+        const d = tr.selfDuplicates();
+        setDupes((cur) => (sameJson(cur, d) ? cur : [...d]));
+      });
+      tr.onStatus((s) => {
+        if (transportRef.current === tr) setNetStatus(s);
+      });
+      tr.on("launch", (p) => {
+        // Only the host presence agrees on may launch us (a spoofed launch is ignored).
+        if (transportRef.current !== tr || !acceptLaunch(p, id, tr.peers())) return;
+        setLaunch((cur) => cur ?? (p as CoopLaunch));
+      });
+      tr.on("party", (p) => {
+        if (transportRef.current !== tr) return;
+        const c = readControl(p, id, tr.peers());
+        if (c === "kicked") leaveRoom(FAILURE_TEXT.kicked!(roomCode));
+        else if (c === "lead") becomeHost(tr.peers());
+      });
+      await tr.connect();
+      if (transportRef.current !== tr) return void tr.close(); // left or moved on while connecting
+      const joined = Date.now();
+      joinStartRef.current = performance.now();
+      setJoinedAt(joined);
+      setTransport(tr);
+      setIdentity({ id, name });
+      setIsHost(o.host);
+      setFormerHost(!!o.claim);
+      setOpenedAt(joined);
+      setNetStatus(tr.status);
+      // Private parties: joiners ready up themselves. Main World squads deploy on a timer.
+      setReady(!o.host && (!!o.publicRoom || dev.autoReady));
+      setStage(o.host ? "lobby" : "joining");
+    } catch (e) {
+      if (t && transportRef.current !== t) return; // superseded
+      const msg = e instanceof Error ? e.message : "Couldn't connect.";
+      fail(msg, roomCode, !!o.publicRoom);
+    }
+  };
+
+  /** Reconnect to the current room; a host comes back as the former host. */
+  const retry = (asHost = isHost || formerHost) => {
+    const f = failure;
+    if (f?.world) return void joinWorld();
+    const c = f?.code || code;
+    if (!c) return void joinWorld();
+    void connect(c, { host: false, publicRoom: isPublic, claim: asHost || (persist && readHosted()?.code === c) });
+  };
+
+  // ---- Main World: find an open public squad, or open one ---------------------------
+  const openWorldSquad = async () => {
+    // Main World squads: endless waves on a random map keeps the world varied.
+    setSettings((s) => ({ ...s, missionId: undefined, difficulty: "regular", waveTarget: 0, startWave: 1, mapId: COOP_MAPS[Math.floor(Math.random() * COOP_MAPS.length)]?.id ?? s.mapId }));
+    await connect(makeRoomCode(), { host: true, publicRoom: true });
+  };
+
+  const joinWorld = async () => {
+    closeRoomTransport();
+    closeDirectory();
+    resetRoom();
+    setFailure(null);
+    setStage("connecting");
+    setIsPublic(true);
+    setCode("");
+    codeRef.current = "";
     const id = selfId();
     try {
       const dir = await openTransport(WORLD_CHANNEL, id);
       directoryRef.current = dir;
+      // Listen before joining: the directory usually answers with its first sync.
+      const synced = firstSync(dir, WORLD_SCAN_MS * 3);
       await dir.connect();
-      await new Promise((r) => window.setTimeout(r, WORLD_SCAN_MS));
+      await Promise.race([synced, delay(WORLD_SCAN_MS)]);
       if (directoryRef.current !== dir) return; // left while scanning
-      const pick = pickWorldRoom(readListings(dir, id), NET.MAX_PLAYERS);
-      if (pick) {
+      const ranked = rankWorldRooms(readListings(dir, id), PARTY.MAX, Date.now(), worldSkipRef.current);
+      if (ranked.length) {
         // Joiners don't advertise anything: drop the directory.
-        dir.close();
-        directoryRef.current = null;
-        await connect(pick.code, false, true);
+        closeDirectory();
+        worldQueueRef.current = ranked.slice(1);
+        await connect(ranked[0].code, { host: false, publicRoom: true });
       } else {
-        // Main World squads: endless waves on a random map keeps the world varied.
-        setSettings((s) => ({ ...s, difficulty: "regular", waveTarget: 0, startWave: 1, mapId: COOP_MAPS[Math.floor(Math.random() * COOP_MAPS.length)]?.id ?? s.mapId }));
-        await connect(makeRoomCode(), true, true);
+        setDirectory(dir);
+        await openWorldSquad();
       }
     } catch (e) {
-      directoryRef.current?.close();
-      directoryRef.current = null;
-      setStage("menu");
-      const msg = e instanceof Error ? e.message : "Couldn't reach the Main World.";
-      setError(msg);
-      onLeave?.(msg);
+      fail(e instanceof Error ? e.message : "Couldn't reach the Main World.", "", true);
     }
   };
 
-  // Public host: keep our squad listed in the directory.
-  useEffect(() => {
-    const dir = directoryRef.current;
-    if (!dir || !isHost || !isPublic || !identity) return;
-    dir.track(listingMeta({ id: identity.id, code, players: peers.length || 1, status: matchStatus.status, openedAt }));
-  }, [isHost, isPublic, identity, code, peers.length, matchStatus.status, openedAt]);
+  /** The squad we tried launched or filled while we joined: try the next listing, else open one. */
+  const worldFallThrough = (failed: string) => {
+    worldSkipRef.current.add(failed);
+    const next = worldQueueRef.current.shift();
+    if (next) void connect(next.code, { host: false, publicRoom: true });
+    else void joinWorld();
+  };
 
-  // ---- Embedded: create / join straight away -----------------------------------------
+  // ---- Start ------------------------------------------------------------------------
   const startedRef = useRef(false);
   useEffect(() => {
-    if (!start || startedRef.current) return;
+    // Restore the loadout after mount (no window during SSR).
+    let saved = DEFAULT_LOADOUT;
+    try {
+      const raw = window.localStorage.getItem(LOADOUT_KEY);
+      if (initialLoadout) saved = initialLoadout;
+      else if (raw) saved = { ...DEFAULT_LOADOUT, ...(JSON.parse(raw) as Partial<CoopLoadout>) };
+      // Old saves may name retired weapons (vk7, marrow9…): map them onto the current library.
+      saved = { ...saved, primary: resolveWeaponId(saved.primary, "primary", DEFAULT_LOADOUT.primary), secondary: resolveWeaponId(saved.secondary, "secondary", DEFAULT_LOADOUT.secondary) };
+    } catch {
+      // Storage blocked: defaults.
+    }
+    const params = new URLSearchParams(devParams ?? window.location.search);
+    const local = kind === "local" || (allowLocal && params.get("transport") === "local");
+    queueMicrotask(() => {
+      setLoadout(saved);
+      setUseLocal(local);
+    });
+    if (startedRef.current) return;
     startedRef.current = true;
-    queueMicrotask(() => void (start.world ? joinWorld() : connect(start.code, start.host)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once on mount
-  }, [start]);
+    queueMicrotask(() => {
+      if (start.world) void joinWorld();
+      else void connect(start.code, { host: start.host, claim: !start.host && persist && readHosted()?.code === start.code });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-time seed and start
+  }, []);
 
-  // ---- DEV harness automation --------------------------------------------------------
+  useEffect(
+    () => () => {
+      lateCancelRef.current?.();
+      transportRef.current?.close();
+      transportRef.current = null;
+      directoryRef.current?.close();
+      directoryRef.current = null;
+    },
+    [],
+  );
+
+  // ---- Joining: wait for the host to let us in ------------------------------------------
+  const onJoinTick = useEffectEvent(() => {
+    const t = transportRef.current;
+    if (!t || !identity) return;
+    const list = t.peers();
+    const v = joinVerdict({ selfId: identity.id, peers: list, elapsedMs: performance.now() - joinStartRef.current, publicRoom: isPublic, formerHost });
+    if (v === "waiting") return;
+    if (v === "joined" || v === "version") {
+      const h = currentHost(list);
+      // A reload into a Main World squad (?room=) is a squad member again: deploy on its timer.
+      if (h?.public) {
+        setIsPublic(true);
+        setReady(true);
+      }
+      lastHostRoomRef.current = h?.room ?? null;
+      // Someone else leads now: we're an ordinary member, elected like everyone else.
+      setFormerHost(false);
+      setStage("lobby");
+    } else if (v === "claim") {
+      becomeHost(list);
+      setStage("lobby");
+    } else if (isPublic) worldFallThrough(code);
+    else fail(FAILURE_TEXT[v]?.(code) ?? `Couldn't join ${code}.`, code);
+  });
   useEffect(() => {
-    if (!auto) return;
-    if (stage === "menu" && !error) queueMicrotask(() => void connect(auto.code, auto.host));
-    else if (stage === "lobby" && !auto.host && !ready) queueMicrotask(() => setReady(true));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- connect is a plain handler
-  }, [auto, stage, error, ready]);
+    if (stage !== "joining") return;
+    const t = window.setInterval(onJoinTick, 250);
+    return () => window.clearInterval(t);
+  }, [stage]);
+  // Presence changes answer sooner than the next tick.
+  useEffect(() => {
+    if (stage === "joining") onJoinTick();
+  }, [stage, peers]);
 
-  // ---- Host disappears from the lobby ---------------------------------------------
-  const hostSeenRef = useRef(false);
+  // ---- Host bookkeeping: accepted roster, two-host races, handoff ------------------------
+  const hold = useMemo(() => (matchStatus.status === "playing" ? matchStatus.roster?.map((r) => r.id) : undefined), [matchStatus]);
+  useEffect(() => {
+    if (!isHost || !identity || (stage !== "lobby" && stage !== "game")) return;
+    const next = nextAccepted({ hostId: identity.id, peers: everyone, prev: accepted, kicked, hold });
+    if (!sameJson(next, accepted)) queueMicrotask(() => setAccepted(next));
+  }, [isHost, identity, stage, everyone, accepted, kicked, hold]);
+
+  useEffect(() => {
+    if (!isHost || !identity || stage !== "lobby" || !shouldStepDown(identity.id, everyone)) return;
+    // Two hosts (a race or a reclaim): presence picks one, the other becomes a member.
+    const winner = currentHost(everyone);
+    queueMicrotask(() => {
+      setIsHost(false);
+      setReady(false);
+      if (winner && winner.id !== handoff) setNotice({ text: `${winner.name} is leading the party.`, tone: "info" });
+    });
+  }, [isHost, identity, stage, everyone, handoff]);
+
+  useEffect(() => {
+    if (!handoff) return;
+    const h = currentHost(everyone);
+    // Handed over (or the heir left): stop naming a successor.
+    if ((h && h.id === handoff && !isHost) || !everyone.some((p) => p.id === handoff)) queueMicrotask(() => setHandoff(null));
+  }, [handoff, everyone, isHost]);
+
+  // Short-lived info ("You're the party leader now.") fades on its own.
+  useEffect(() => {
+    if (notice?.tone !== "info") return;
+    const t = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
+  // ---- Members: the host may leave; the party elects a new one --------------------------
+  const onHostCheck = useEffectEvent(() => {
+    const t = transportRef.current;
+    if (!t || !identity || isHost || stage !== "lobby") return;
+    const list = t.peers();
+    const h = currentHost(list);
+    if (h) {
+      hostGoneAtRef.current = 0;
+      lastHostRoomRef.current = h.room ?? lastHostRoomRef.current;
+    } else if (!hostGoneAtRef.current) hostGoneAtRef.current = performance.now();
+    const gone = hostGoneAtRef.current ? performance.now() - hostGoneAtRef.current : 0;
+    if (shouldClaimHost({ selfId: identity.id, peers: list, hostGoneMs: gone, formerHost })) becomeHost(list);
+  });
   useEffect(() => {
     if (stage !== "lobby" || isHost) return;
-    if (hostMeta) {
-      hostSeenRef.current = true;
-      return;
-    }
-    if (!hostSeenRef.current) return;
-    const t = window.setTimeout(() => leaveRoom("The host closed the room."), 3000);
+    const t = window.setInterval(onHostCheck, 500);
+    return () => window.clearInterval(t);
+  }, [stage, isHost]);
+  useEffect(() => {
+    if (stage === "lobby" && !isHost) onHostCheck();
+  }, [stage, isHost, peers]);
+
+  // Removed by the host (presence carries it too, in case the broadcast was missed).
+  const kickedMe = !isHost && !!identity && !!hostMeta?.room?.kicked?.includes(identity.id);
+  const onKicked = useEffectEvent(() => leaveRoom(FAILURE_TEXT.kicked!(code)));
+  useEffect(() => {
+    if (kickedMe && stage === "lobby") queueMicrotask(onKicked);
+  }, [kickedMe, stage]);
+
+  // Two tabs on one account: the newer tab steps aside and says why. Debounced,
+  // because a reloaded tab's old connection can linger in presence for a moment.
+  const yieldTab = !!identity && dupes.length > 0 && duplicateTabVerdict({ joinedAt, tab }, dupes) === "yield";
+  const onDuplicate = useEffectEvent(() => fail("You're already in this party in another tab. Close it, or retry here once it's gone.", code, isPublic && !isHost));
+  useEffect(() => {
+    if (!yieldTab || stage === "failed") return;
+    const t = window.setTimeout(onDuplicate, 4000);
     return () => window.clearTimeout(t);
-  }, [stage, isHost, hostMeta, leaveRoom]);
+  }, [yieldTab, stage]);
+
+  // Leave presence as the page goes away, so a reload doesn't meet its own ghost.
+  useEffect(() => {
+    const bye = () => {
+      transportRef.current?.close();
+      directoryRef.current?.close();
+    };
+    window.addEventListener("pagehide", bye);
+    return () => window.removeEventListener("pagehide", bye);
+  }, []);
 
   // ---- Clients: launch / rejoin from the host's presence ----------------------------
-  const hostRoom = hostMeta?.room;
-  const rejoinable =
-    !isHost && hostRoom?.status === "playing" && !!hostRoom.matchId && !!hostRoom.roster?.some((r) => r.id === identity?.id);
+  const hostRoom = hostMeta && !isHost ? hostMeta.room : undefined;
+  const rejoinable = !isHost && hostRoom?.status === "playing" && !!hostRoom.matchId && !!hostRoom.roster?.some((r) => r.id === identity?.id);
   useEffect(() => {
     if (stage !== "lobby" || isHost || !hostMeta) return;
     const room = hostMeta.room;
@@ -357,7 +619,6 @@ export function CoopApp({
     }
     if (!next || played.includes(next.matchId)) return;
     const l = next;
-    launchSeenRef.current = true;
     queueMicrotask(() => {
       setPlayed((p) => [...p, l.matchId]);
       setLaunch(l);
@@ -366,15 +627,12 @@ export function CoopApp({
   }, [stage, isHost, hostMeta, launch, played, rejoinable]);
 
   // ---- Host: launch -----------------------------------------------------------------
-  const everyoneReady = others.every((p) => p.ready);
+  const startInfo = identity ? startState(identity.id, everyone, accepted) : { canStart: false, waiting: 0, players: 1 };
   const startMatch = () => {
     const t = transportRef.current;
-    if (!t || !identity) return;
-    const sorted = [...others].sort((a, b) => a.joinedAt - b.joinedAt).slice(0, NET.MAX_PLAYERS - 1);
-    const roster: RosterEntry[] = [
-      { id: identity.id, name: identity.name, slot: 0, operator: loadout.operator, look: loadout.look },
-      ...sorted.map((p, i) => ({ id: p.id, name: p.name, slot: i + 1, operator: p.operator, look: p.look })),
-    ];
+    if (!t || !identity || !meta) return;
+    // Only players the host let in: an overflow joiner was already told the room is full.
+    const roster = rosterEntries(launchRoster(identity.id, everyone, accepted));
     const l: CoopLaunch = { matchId: rid(8), roster, settings, hostId: identity.id };
     setMatchStatus({ status: "playing", roster, matchId: l.matchId });
     t.send("launch", l);
@@ -383,38 +641,144 @@ export function CoopApp({
     setStage("game");
   };
 
-  const autoLaunch = !!auto?.host && played.length === 0 && auto.launchAt > 0 && stage === "lobby" && matchStatus.status === "lobby" && peers.length >= auto.launchAt && everyoneReady;
+  const autoLaunch = dev.launchAt > 0 && isHost && played.length === 0 && stage === "lobby" && matchStatus.status === "lobby" && startInfo.players >= dev.launchAt && startInfo.canStart;
+  const onAutoLaunch = useEffectEvent(startMatch);
   useEffect(() => {
     if (!autoLaunch) return;
-    const t = window.setTimeout(startMatch, 500);
+    const t = window.setTimeout(onAutoLaunch, 500);
     return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires once when the room is ready
   }, [autoLaunch]);
 
-  // ---- Public host: launch on a countdown (or as soon as the squad is full) --------------
+  useEffect(() => {
+    if (dev.autoReady && stage === "lobby" && !isHost && !ready) queueMicrotask(() => setReady(true));
+  }, [dev.autoReady, stage, isHost, ready]);
+
+  // ---- Main World host: stay listed, merge into an older squad, launch on a countdown ----
+  useEffect(() => {
+    if (!directory || !isHost || !isPublic || !identity || !code) return;
+    directory.track(listingMeta({ id: identity.id, code, players: startInfo.players, status: matchStatus.status, openedAt }));
+  }, [directory, isHost, isPublic, identity, code, startInfo.players, matchStatus.status, openedAt]);
+
+  // A public host back from a reload lists its squad again.
+  const onRelist = useEffectEvent(async () => {
+    if (directoryRef.current || !identity) return;
+    try {
+      const dir = await openTransport(WORLD_CHANNEL, identity.id);
+      directoryRef.current = dir;
+      await dir.connect();
+      if (directoryRef.current === dir) setDirectory(dir);
+    } catch {
+      directoryRef.current = null;
+    }
+  });
+  useEffect(() => {
+    if (isHost && isPublic && stage === "lobby" && !directory) queueMicrotask(() => void onRelist());
+  }, [isHost, isPublic, stage, directory]);
+
+  const onMergeCheck = useEffectEvent(() => {
+    mergeCheckedRef.current = code;
+    if (!directory || !identity || startInfo.players > 1) return;
+    const target = worldMergeTarget(readListings(directory, identity.id), { code, openedAt, players: startInfo.players }, PARTY.MAX);
+    if (!target) return;
+    closeDirectory();
+    if (persist) writeHosted(null);
+    worldQueueRef.current = [];
+    void connect(target.code, { host: false, publicRoom: true });
+  });
+  useEffect(() => {
+    if (!directory || !isHost || !isPublic || stage !== "lobby" || matchStatus.status !== "lobby" || mergeCheckedRef.current === code) return;
+    const t = window.setTimeout(onMergeCheck, WORLD_RECHECK_MS);
+    return () => window.clearTimeout(t);
+  }, [directory, isHost, isPublic, stage, matchStatus.status, code]);
+
   const worldCountdown = isHost && isPublic && stage === "lobby" && matchStatus.status === "lobby";
   useEffect(() => {
     if (!worldCountdown) return;
     const tick = () => setNow(Date.now());
-    tick();
+    const first = window.setTimeout(tick, 0);
     const t = window.setInterval(tick, 250);
-    return () => window.clearInterval(t);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(t);
+    };
   }, [worldCountdown]);
   const launchIn = Math.max(0, openedAt + WORLD_COUNTDOWN_MS - now);
-  const worldGo = worldCountdown && now > 0 && (launchIn === 0 || peers.length >= NET.MAX_PLAYERS);
+  const worldGo = worldCountdown && now > 0 && (launchIn === 0 || startInfo.players >= PARTY.MAX);
+  const onWorldGo = useEffectEvent(startMatch);
   useEffect(() => {
-    if (!worldGo) return;
-    queueMicrotask(startMatch);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires once per countdown
+    if (worldGo) queueMicrotask(onWorldGo);
   }, [worldGo]);
+
+  // ---- Tell the page: URL ?room= and the friends panel ------------------------------------
+  const inParty = (stage === "lobby" || stage === "game") && !!code;
+  const players = isHost ? startInfo.players : (hostMeta?.room?.accepted?.length ?? everyone.length);
+  const inMatch = stage === "game";
+  const party = useMemo<PartyInfo | null>(() => (inParty ? { code, players, max: PARTY.MAX, isHost, public: isPublic, inMatch } : null), [inParty, code, players, isHost, isPublic, inMatch]);
+  useEffect(() => {
+    onParty?.(party);
+  }, [party, onParty]);
+
+  // A host remembers its room for this tab, so a reload takes it back.
+  useEffect(() => {
+    if (!persist || !inParty) return;
+    if (isHost) writeHosted({ code, settings, public: isPublic });
+    else if (readHosted()?.code === code && stage === "lobby") writeHosted(null);
+  }, [persist, inParty, isHost, code, settings, isPublic, stage]);
+
+  // ---- Host tools ------------------------------------------------------------------------
+  const control = (msg: Omit<PartyControl, "from">) => {
+    if (!identity) return;
+    transportRef.current?.send("party", { ...msg, from: identity.id } satisfies PartyControl);
+  };
+  const kick = (id: string) => {
+    setKicked((k) => (k.includes(id) ? k : [...k, id]));
+    control({ t: "kick", id });
+  };
+  const makeLeader = (id: string) => {
+    // Name the heir in presence first; it takes over on the broadcast (or from presence if that's lost).
+    setHandoff(id);
+    control({ t: "lead", id });
+  };
 
   const backToLobby = () => {
     setLaunch(null);
-    setReady(!isHost && (isPublic || !!auto));
+    setReady(!isHost && (isPublic || dev.autoReady));
     if (isHost) setMatchStatus({ status: "lobby" });
     // A public squad reopens for new players with a fresh countdown.
     setOpenedAt(Date.now());
     setStage("lobby");
+  };
+
+  // ---- Join a match in progress ------------------------------------------------------------
+  const lateState = !isHost && identity && hostRoom ? matchJoinState(hostRoom, identity.id, everyone) : "none";
+  const joinMatch = () => {
+    const t = transportRef.current;
+    if (!t || !hostMeta) return;
+    cancelLateJoin();
+    setLateJoining(true);
+    lateCancelRef.current = requestLateJoin(t, hostMeta, (l) => {
+      lateCancelRef.current = null;
+      setLateJoining(false);
+      setPlayed((p) => [...p, l.matchId]);
+      setLaunch(l);
+      setStage("game");
+    });
+  };
+  // The match ended (or the host changed) before we got in: stop asking.
+  const lateStale = lateJoining && lateState !== "open";
+  const onLateStale = useEffectEvent(cancelLateJoin);
+  useEffect(() => {
+    if (lateStale) queueMicrotask(onLateStale);
+  }, [lateStale]);
+
+  /** Host: late join changed the roster, so presence republishes it (rejoins and joiners read it). */
+  const onRosterChange = (roster: NonNullable<RoomMeta["roster"]>) => {
+    if (isHost && launch) setMatchStatus({ status: "playing", roster, matchId: launch.matchId });
+  };
+  /** Client: the host left mid-match. Back to the party lobby, where the election picks a new leader. */
+  const onHostGone = (reason: NetEndReason) => {
+    setNotice({ text: NET_END_TEXT[reason], tone: "warn" });
+    window.setTimeout(backToLobby, 3000);
   };
 
   const rejoin = () => {
@@ -426,29 +790,140 @@ export function CoopApp({
 
   // ---------------------------------------------------------------------------
   if (stage === "game" && launch && transport) {
-    return <CoopGame key={launch.matchId} launch={launch} transport={transport} loadout={loadout} callsign={identity?.name ?? callsign} onExit={backToLobby} />;
+    return (
+      <CoopGame
+        key={launch.matchId}
+        launch={launch}
+        transport={transport}
+        loadout={loadout}
+        callsign={identity?.name ?? callsign}
+        onExit={backToLobby}
+        onRosterChange={onRosterChange}
+        onHostGone={onHostGone}
+      />
+    );
   }
 
   const shareUrl = typeof window !== "undefined" && code ? `${window.location.origin}/play/iron-horizon?room=${code}${useLocal ? "&transport=local" : ""}` : "";
-  const mapName = COOP_MAPS.find((m) => m.id === roomSettings.mapId)?.name ?? roomSettings.mapId;
-  const title = isPublic ? "Main World" : "Private lobby";
+  const mode: PlayMode = coopMission(roomSettings.missionId)
+    ? { kind: "mission", missionId: roomSettings.missionId!, difficulty: roomSettings.difficulty, squad: 0 }
+    : { kind: "survival", map: roomSettings.mapId, difficulty: roomSettings.difficulty, waveTarget: roomSettings.waveTarget, squad: 0 };
+  const shared = {
+    callsign: identity?.name ?? callsign,
+    look: loadout.look ?? defaultCharacter(loadout.operator).look,
+    roleLine: OPERATORS[loadout.operator]?.role ?? loadout.operator,
+    maxPlayers: PARTY.MAX,
+    modeContext: "party" as const,
+    loadout: { primary: loadout.primary, secondary: loadout.secondary },
+    onLoadout: (p: Partial<Pick<CoopLoadout, "primary" | "secondary">>) => setLoadout((l) => ({ ...l, ...p })),
+    social,
+  };
 
-  if (start && stage === "lobby" && identity) {
-    const inProgress = matchStatus.status === "playing" || hostRoom?.status === "playing";
-    const waiting = others.filter((p) => !p.ready).length;
-    const mode: PlayMode = coopMission(roomSettings.missionId)
-      ? { kind: "mission", missionId: roomSettings.missionId!, difficulty: roomSettings.difficulty, squad: 0 }
-      : { kind: "survival", map: roomSettings.mapId, difficulty: roomSettings.difficulty, waveTarget: roomSettings.waveTarget, squad: 0 };
-    const primary: LobbyPrimary = isHost
-      ? isPublic
-        ? { label: "Deploy now", onClick: startMatch }
-        : { label: "Start", disabled: !everyoneReady, onClick: startMatch }
+  // Connecting / joining / failed: the same lobby screen, waiting or explaining.
+  if (stage !== "lobby" || !identity) {
+    const failed = stage === "failed" && failure;
+    const label = failed ? "Party" : isPublic ? "Main World" : stage === "joining" ? "Joining" : "Party code";
+    const waiting = isPublic && !code ? "Finding a squad…" : start.host && stage === "connecting" && code === start.code ? "Creating party…" : `Joining ${code}…`;
+    return (
+      <LobbyView
+        {...shared}
+        members={[]}
+        party={failed ? null : { label, code: isPublic ? null : code || null, onLeave: () => leaveRoom() }}
+        invite={
+          failed
+            ? {
+                unavailable: null,
+                initialCode: failure.code || undefined,
+                onCreate: () => void connect(makeRoomCode(), { host: true }),
+                onJoin: (c) => void connect(c, { host: false, claim: persist && readHosted()?.code === c }),
+              }
+            : null
+        }
+        mode={mode}
+        modeLockedReason="Set by the party leader."
+        primary={
+          failed
+            ? onLeave
+              ? { label: "Lobby", muted: true, onClick: () => leaveRoom() }
+              : { label: "Retry", onClick: () => retry(false) }
+            : { label: stage === "joining" ? "Joining…" : "Connecting…", disabled: true, onClick: () => {} }
+        }
+        status={failed ? null : waiting}
+        notice={
+          failed
+            ? {
+                text: failure.text,
+                tone: "error",
+                actions: failure.world
+                  ? [{ label: "Retry", onClick: () => retry(false) }]
+                  : failure.code
+                    ? [
+                        { label: "Retry", onClick: () => retry(false) },
+                        { label: "Edit code", invite: true },
+                      ]
+                    : [{ label: "Enter a code", invite: true }],
+              }
+            : null
+        }
+      />
+    );
+  }
+
+  // ---- Lobby ---------------------------------------------------------------------------
+  const inProgress = matchStatus.status === "playing" || hostRoom?.status === "playing";
+  const versionMismatch = !isHost && !!hostMeta && hostMeta.build !== BUILD_ID;
+  // Let in once but dropped from the host's list (e.g. a long disconnect while the room filled).
+  const notAdmitted = !isHost && !versionMismatch && !!hostMeta?.room?.accepted && !hostMeta.room.accepted.includes(identity.id);
+  const { inParty: inSquad, pending, mismatched } = partyMembers(everyone, hostMeta);
+  const full = (hostMeta?.room?.accepted?.length ?? 0) >= PARTY.MAX;
+  const leaderTools = isHost && !isPublic;
+  const members: LobbyMember[] = [
+    ...inSquad
+      .filter((p) => p.id !== identity.id)
+      .sort((a, b) => Number(b.id === hostMeta?.id) - Number(a.id === hostMeta?.id))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        role: OPERATORS[p.operator]?.role ?? p.operator,
+        host: p.id === hostMeta?.id,
+        ready: p.ready,
+        actions: leaderTools
+          ? [
+              { label: "Make leader", onClick: () => makeLeader(p.id) },
+              { label: "Kick", onClick: () => kick(p.id) },
+            ]
+          : undefined,
+      })),
+    ...pending.filter((p) => p.id !== identity.id).map((p) => ({ id: p.id, name: p.name, role: OPERATORS[p.operator]?.role ?? p.operator, badge: full ? "No room" : "Joining…" })),
+    ...mismatched.filter((p) => p.id !== identity.id).map((p) => ({ id: p.id, name: p.name, role: OPERATORS[p.operator]?.role ?? p.operator, badge: "Other version" })),
+  ];
+  const waiting = startInfo.waiting;
+
+  const primary: LobbyPrimary = isHost
+    ? isPublic
+      ? { label: "Deploy now", onClick: startMatch }
+      : { label: "Start", disabled: !startInfo.canStart || inProgress, onClick: startMatch }
+    : versionMismatch || notAdmitted
+      ? { label: "Ready", disabled: true, onClick: () => {} }
       : rejoinable
         ? { label: "Rejoin", onClick: rejoin }
-        : ready
+        : lateJoining
+          ? { label: "Joining…", disabled: true, onClick: () => {} }
+          : lateState === "open"
+            ? { label: "Join match", onClick: joinMatch }
+            : ready
           ? { label: "Not ready", muted: true, onClick: () => setReady(false) }
           : { label: "Ready", onClick: () => setReady(true) };
-    const status = isPublic
+
+  const status = !hostMeta
+    ? "The leader left. Picking a new one…"
+    : lateJoining
+      ? "Joining at the next wave…"
+      : !isHost && lateState === "open"
+        ? "A match is in progress. Join it now."
+        : !isHost && lateState === "full"
+          ? "The match is full. You can join the next one."
+    : isPublic
       ? inProgress
         ? "Match in progress."
         : isHost
@@ -460,291 +935,45 @@ export function CoopApp({
           : others.length
             ? "Everyone's ready."
             : "Invite friends with the code, or start now."
-        : inProgress && !rejoinable
-          ? "A match is in progress. You can join the next one."
+        : versionMismatch
+          ? "You can't ready up on a different game version."
+          : notAdmitted
+            ? "The party is full. You'll get the next free slot."
           : ready
-            ? "Waiting for the leader to start."
-            : "Ready up when you're set.";
-    return (
-      <LobbyView
-        callsign={identity.name}
-        look={loadout.look ?? defaultCharacter(loadout.operator).look}
-        roleLine={OPERATORS[loadout.operator]?.role ?? loadout.operator}
-        members={[...others]
-          .sort((a, b) => Number(b.host) - Number(a.host) || a.joinedAt - b.joinedAt)
-          .map((p) => ({ id: p.id, name: p.name, role: OPERATORS[p.operator]?.role ?? p.operator, host: p.host, ready: p.ready }))}
-        maxPlayers={NET.MAX_PLAYERS}
-        party={{ label: isPublic ? "Main World" : "Party code", code: isPublic ? null : code, inviteUrl: isPublic ? undefined : shareUrl, onLeave: () => leaveRoom() }}
-        mode={mode}
-        modeContext="party"
-        modeLockedReason={isPublic ? "Main World squads play endless Survival on a random map." : !isHost ? "The party leader picks the mode." : null}
-        onModeChange={
-          isHost && !isPublic
-            ? (m) =>
-                setSettings((s) =>
-                  m.kind === "mission"
-                    ? { ...s, missionId: m.missionId, difficulty: m.difficulty }
-                    : m.kind === "survival"
-                      ? { ...s, missionId: undefined, mapId: m.map, difficulty: m.difficulty, waveTarget: m.waveTarget }
-                      : s,
-                )
-            : undefined
-        }
-        primary={primary}
-        status={status}
-        notice={error}
-        loadout={{ primary: loadout.primary, secondary: loadout.secondary }}
-        onLoadout={(p) => setLoadout((l) => ({ ...l, ...p }))}
-      />
-    );
-  }
+              ? "Waiting for the leader to start."
+              : "Ready up when you're set.";
+
+  const lobbyNotice: LobbyNotice | null =
+    netStatus === "reconnecting"
+      ? { text: "Reconnecting…", tone: "warn" }
+      : netStatus === "error" || netStatus === "closed"
+        ? { text: "Connection lost", tone: "error", actions: [{ label: "Retry", onClick: () => retry() }] }
+        : versionMismatch
+          ? { text: "Different game version: refresh to update", tone: "warn", actions: [{ label: "Refresh", onClick: () => window.location.reload() }] }
+          : notice;
 
   return (
-    <div className="min-h-dvh bg-black px-4 py-6 text-neutral-100 md:px-8">
-      <div className="mx-auto max-w-3xl">
-        <header className="flex items-center justify-between gap-3">
-          <button type="button" onClick={() => leaveRoom()} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "text-neutral-400", !start && "hidden")}>
-            ← Leave
-          </button>
-          <div className={cn("flex gap-2", start && "hidden")}>
-            <Link href="/play/iron-horizon" className={buttonVariants({ variant: "ghost", size: "sm" })}>
-              ← Lobby
-            </Link>
-          </div>
-          <p className="font-mono text-[10px] tracking-[0.3em] text-neutral-500 uppercase">{stage === "lobby" ? title : "Survival squad"}</p>
-        </header>
-
-        {useLocal && (
-          <p className="mt-4 rounded-md border border-white/20 bg-white/5 px-3 py-2 text-xs text-neutral-300">
-            Dev loopback transport: rooms connect browser tabs on this machine (BroadcastChannel), no Supabase needed. Add
-            <span className="font-mono"> &amp;lag=80&amp;jitter=20</span> to the URL to simulate latency.
-          </p>
-        )}
-        {error && <p className="mt-4 rounded-md border border-red-400/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
-
-        {start && stage !== "lobby" && (
-          <p className="mt-24 animate-pulse text-center font-mono text-sm tracking-[0.3em] text-neutral-400 uppercase">
-            {start.world ? "Finding a squad…" : start.host ? "Creating lobby…" : `Joining ${start.code}…`}
-          </p>
-        )}
-
-        {!start && (stage === "menu" || stage === "connecting") && (
-          <div className="mt-8 grid gap-4 md:grid-cols-2">
-            <div className="rounded-2xl border border-white/10 p-6">
-              <h2 className="text-lg font-semibold">Host a room</h2>
-              <p className="mt-1 text-sm text-neutral-400">Get a short code to share. You run the match, so keep this tab in front.</p>
-              <button type="button" disabled={stage === "connecting"} onClick={() => connect(makeRoomCode(), true)} className={cn(buttonVariants({ size: "lg" }), "mt-5 h-11 w-full")}>
-                {stage === "connecting" ? "Connecting…" : "Create room"}
-              </button>
-            </div>
-            <form
-              className="rounded-2xl border border-white/10 p-6"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const c = normalizeRoomCode(joinInput);
-                if (!c) setError("Room codes are 5 letters/digits, like K7QX2.");
-                else void connect(c, false);
-              }}
-            >
-              <h2 className="text-lg font-semibold">Join by code</h2>
-              <p className="mt-1 text-sm text-neutral-400">Ask your host for their room code.</p>
-              <div className="mt-5 flex gap-2">
-                <input
-                  value={joinInput}
-                  onChange={(e) => setJoinInput(e.target.value.toUpperCase())}
-                  maxLength={7}
-                  placeholder="K7QX2"
-                  aria-label="Room code"
-                  className="h-11 min-w-0 flex-1 rounded-md border border-white/15 bg-black/40 px-3 font-mono text-lg tracking-[0.3em] uppercase outline-none focus:border-white/60"
-                />
-                <button type="submit" disabled={stage === "connecting"} className={cn(buttonVariants({ size: "lg" }), "h-11")}>
-                  Join
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-
-        {stage === "lobby" && (
-          <div className="mt-8 grid gap-8">
-            {/* Room header: code to share (private) or the launch countdown (Main World). */}
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              {isPublic ? (
-                <div>
-                  <h1 className="text-3xl font-black tracking-tight">{mapName}</h1>
-                  <p className="mt-1 text-sm text-neutral-400">
-                    {matchStatus.status === "playing" || hostRoom?.status === "playing"
-                      ? "Match in progress."
-                      : isHost
-                        ? `Deploying in ${Math.ceil(launchIn / 1000)}s — players from the world can drop in until then.`
-                        : "You're in. Deploying as soon as the squad fills or the timer runs out."}
-                  </p>
-                </div>
-              ) : (
-                <div>
-                  <p className="font-mono text-4xl font-bold tracking-[0.35em]" data-testid="room-code">
-                    {code}
-                  </p>
-                  <p className="mt-1 text-sm text-neutral-400">{isHost ? "Share this code. Friends who join show up below." : "The host starts the match."}</p>
-                </div>
-              )}
-              {!isPublic && (
-                <button type="button" onClick={() => void navigator.clipboard?.writeText(shareUrl).catch(() => {})} className={buttonVariants({ variant: "outline", size: "sm" })} title={shareUrl}>
-                  Copy invite link
-                </button>
-              )}
-            </div>
-
-            <div>
-              <Label>
-                Squad {peers.length}/{NET.MAX_PLAYERS}
-              </Label>
-              <ul className="grid gap-1.5 sm:grid-cols-2">
-                {[...peers]
-                  .sort((a, b) => Number(b.host) - Number(a.host) || a.joinedAt - b.joinedAt)
-                  .map((p) => (
-                    <li key={p.id} className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2.5 text-sm">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-medium">{p.name}</span>
-                        {p.id === identity?.id && <span className="text-xs text-neutral-500">you</span>}
-                      </span>
-                      <span className="flex shrink-0 items-center gap-2 text-xs text-neutral-500">
-                        {OPERATORS[p.operator]?.role ?? p.operator}
-                        <span className={cn("h-2 w-2 rounded-full", p.host || p.ready ? "bg-white" : "bg-white/20")} title={p.host ? "Host" : p.ready ? "Ready" : "Not ready"} />
-                      </span>
-                    </li>
-                  ))}
-                {Array.from({ length: Math.max(0, NET.MAX_PLAYERS - peers.length) }, (_, i) => (
-                  <li key={`open-${i}`} className="rounded-lg border border-dashed border-white/10 px-3 py-2.5 text-sm text-neutral-600">
-                    Open slot
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {!isPublic && (
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div>
-                  <Label>Mode</Label>
-                  <div className="flex flex-wrap gap-1.5">
-                    <Pill active={!coopMission(roomSettings.missionId)} disabled={!isHost} onClick={() => setSettings((s) => ({ ...s, missionId: undefined }))}>
-                      Survival
-                    </Pill>
-                    {COOP_MISSIONS.map((m) => (
-                      <Pill key={m.id} active={roomSettings.missionId === m.id} disabled={!isHost} onClick={() => setSettings((s) => ({ ...s, missionId: m.id }))}>
-                        Mission · {m.title}
-                      </Pill>
-                    ))}
-                  </div>
-                  {coopMission(roomSettings.missionId) && (
-                    <p className="mt-2 text-xs text-neutral-400">
-                      {coopMission(roomSettings.missionId)!.briefing} Downed teammates can be revived; if the whole squad goes down you redeploy at the last checkpoint. Everyone needs the same game version.
-                    </p>
-                  )}
-                </div>
-                {!coopMission(roomSettings.missionId) && (
-                <div>
-                  <Label>Map</Label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {COOP_MAPS.map((m) => (
-                      <Pill key={m.id} active={roomSettings.mapId === m.id} disabled={!isHost} onClick={() => setSettings((s) => ({ ...s, mapId: m.id }))}>
-                        {m.name}
-                      </Pill>
-                    ))}
-                  </div>
-                </div>
-                )}
-                <div>
-                  <Label>Difficulty</Label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(Object.keys(DIFFICULTY) as DifficultyId[]).map((d) => (
-                      <Pill key={d} active={roomSettings.difficulty === d} disabled={!isHost} onClick={() => setSettings((s) => ({ ...s, difficulty: d }))}>
-                        {DIFFICULTY[d].name}
-                      </Pill>
-                    ))}
-                  </div>
-                </div>
-                {!coopMission(roomSettings.missionId) && (
-                <div>
-                  <Label>Waves</Label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {([10, 20, 0] as const).map((w) => (
-                      <Pill key={w} active={roomSettings.waveTarget === w} disabled={!isHost} onClick={() => setSettings((s) => ({ ...s, waveTarget: w }))}>
-                        {w === 0 ? "Endless" : w}
-                      </Pill>
-                    ))}
-                  </div>
-                </div>
-                )}
-                {!isHost && <p className="text-xs text-neutral-500">The host picks the mode, map and difficulty.</p>}
-              </div>
-            )}
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <Label>Primary</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {PRIMARY_IDS.map((id: WeaponId) => (
-                    <Pill key={id} active={loadout.primary === id} onClick={() => setLoadout((l) => ({ ...l, primary: id }))}>
-                      {WEAPONS[id].name}
-                    </Pill>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <Label>Sidearm</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {SECONDARY_IDS.map((id: WeaponId) => (
-                    <Pill key={id} active={loadout.secondary === id} onClick={() => setLoadout((l) => ({ ...l, secondary: id }))}>
-                      {WEAPONS[id].name}
-                    </Pill>
-                  ))}
-                </div>
-              </div>
-            </div>
-            {!start && (
-              <div>
-                <Label>Class</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {OPERATOR_IDS.map((id: OperatorId) => (
-                    <Pill key={id} active={loadout.operator === id} onClick={() => setLoadout((l) => ({ ...l, operator: id, primary: OPERATORS[id].primary, secondary: OPERATORS[id].secondary }))}>
-                      {OPERATORS[id].role}
-                    </Pill>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap gap-2">
-              {isHost ? (
-                <button
-                  type="button"
-                  disabled={!everyoneReady}
-                  onClick={startMatch}
-                  className={cn(buttonVariants({ size: "lg" }), "h-12 flex-1 text-base font-bold")}
-                  title={everyoneReady ? "" : "Waiting for everyone to ready up"}
-                >
-                  {everyoneReady ? (isPublic ? "Deploy now" : `Launch (${peers.length} player${peers.length === 1 ? "" : "s"})`) : `Waiting for ${others.filter((p) => !p.ready).length} to ready up`}
-                </button>
-              ) : rejoinable ? (
-                <button type="button" onClick={rejoin} className={cn(buttonVariants({ size: "lg" }), "h-12 flex-1 text-base font-bold")}>
-                  Rejoin match in progress
-                </button>
-              ) : (
-                <button type="button" onClick={() => setReady((r) => !r)} className={cn(buttonVariants({ variant: ready ? "outline" : "default", size: "lg" }), "h-12 flex-1 text-base font-bold")}>
-                  {ready ? "Not ready" : "Ready up"}
-                </button>
-              )}
-              {!start && (
-                <button type="button" onClick={() => leaveRoom()} className={cn(buttonVariants({ variant: "ghost", size: "lg" }), "h-12")}>
-                  Leave
-                </button>
-              )}
-            </div>
-            {!isHost && hostRoom?.status === "playing" && !rejoinable && <p className="-mt-4 text-xs text-neutral-500">A match is in progress. You can join the next one.</p>}
-          </div>
-        )}
-      </div>
-    </div>
+    <LobbyView
+      {...shared}
+      members={members}
+      party={{ label: isPublic ? "Main World" : "Party code", code: isPublic ? null : code, inviteUrl: isPublic ? undefined : shareUrl, onLeave: () => leaveRoom() }}
+      mode={mode}
+      modeLockedReason={isPublic ? "Main World squads play endless Survival on a random map." : !isHost ? "The party leader picks the mode." : null}
+      onModeChange={
+        isHost && !isPublic
+          ? (m) =>
+              setSettings((s) =>
+                m.kind === "mission"
+                  ? { ...s, missionId: m.missionId, difficulty: m.difficulty }
+                  : m.kind === "survival"
+                    ? { ...s, missionId: undefined, mapId: m.map, difficulty: m.difficulty, waveTarget: m.waveTarget }
+                    : s,
+              )
+          : undefined
+      }
+      primary={primary}
+      status={status}
+      notice={lobbyNotice}
+    />
   );
 }

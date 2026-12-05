@@ -4,13 +4,14 @@ import { requireUser } from "@/lib/auth";
 import { getGame } from "@/lib/games";
 import { IronHorizonClient } from "@/components/game/iron-horizon-client";
 import { GameErrorBoundary, WebGLContextGuard } from "@/components/game/game-shell";
+import { normalizeRoomCode } from "@/game/net/transport";
 
 export async function generateMetadata({ params }: PageProps<"/play/[gameId]">) {
   const { gameId } = await params;
   return { title: `${getGame(gameId)?.title ?? "Play"} · TGF` };
 }
 
-export default function PlayPage({ params }: PageProps<"/play/[gameId]">) {
+export default function PlayPage({ params, searchParams }: PageProps<"/play/[gameId]">) {
   return (
     <Suspense
       fallback={
@@ -19,17 +20,20 @@ export default function PlayPage({ params }: PageProps<"/play/[gameId]">) {
         </div>
       }
     >
-      <PlayContent params={params} />
+      <PlayContent params={params} searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function PlayContent({ params }: Pick<PageProps<"/play/[gameId]">, "params">) {
+async function PlayContent({ params, searchParams }: Pick<PageProps<"/play/[gameId]">, "params" | "searchParams">) {
   const { gameId } = await params;
   const game = getGame(gameId);
   if (!game || game.status === "coming-soon") notFound();
 
-  const user = await requireUser(`/play/${gameId}`);
+  // Signed-out invitees keep the invite through login / sign-up.
+  const { room } = await searchParams;
+  const code = typeof room === "string" ? normalizeRoomCode(room) : null;
+  const user = await requireUser(code ? `/play/${gameId}?room=${code}` : `/play/${gameId}`);
 
   // Each playable game maps to its own client entry point.
   switch (game.id) {

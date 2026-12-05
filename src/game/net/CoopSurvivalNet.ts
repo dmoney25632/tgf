@@ -17,6 +17,7 @@ import { fromBase64, toBase64 } from "./codec";
 import { HitValidator, type Vec } from "./hitValidation";
 import { ENEMY_TYPES, enemyTypeIndex, WEAPON_IDS, weaponIndex } from "./ids";
 import { ClockSync } from "./interpolation";
+import { parseRoster, type NetEndReason } from "./lateJoin";
 import {
   AGENT_STATES, decodePlayerState, encodePlayerState, NET, NO_TARGET, PARTS, PHASES, phaseCode,
   SnapshotDecoder, SnapshotEncoder,
@@ -35,11 +36,26 @@ export type CoopMatchSetup = {
   hostId: string;
   roster: RosterEntry[];
   settings: RoomSettings;
+  /**
+   * Host: a player outside the roster asked to join the running match. The
+   * lobby decides and calls `admit(peerId)`. Omit to admit automatically.
+   */
+  onJoinRequest?: (peerId: string) => void;
+  /** Every peer: the roster changed (late join). The host's lobby republishes it as presence `room.roster`. */
+  onRosterChange?: (roster: RosterEntry[]) => void;
+  /** Client: the match ended because the host left or went silent (see `endReason`). */
+  onHostGone?: (reason: NetEndReason) => void;
 };
+
+export type { NetEndReason };
 
 const REVIVE_RANGE = 2.2;
 const SPAWN_OFFSETS: [number, number][] = [[0, 0], [1.6, 0], [-1.6, 0], [0, 1.8]];
 const MAX_CLAIMS_PER_MSG = 64;
+/** Host resends the roster this often once someone joined mid-match. */
+const ROSTER_EVERY = 2;
+/** Host ignores repeated join requests from one id for this long (ms). */
+const JOIN_REQUEST_GAP = 500;
 /** Missions: full state resend interval and gunship pose rate. */
 const MISSION_STATE_EVERY = 1;
 const AIR_EVERY = 0.25;
@@ -91,6 +107,10 @@ type Peer = {
   heliHits: [number, number, number, number][];
   lastRewardShot: number;
   lastExplosion: number;
+  /** Host: admitted mid-match, sitting out (KIA) until it's safe to spawn. */
+  joining: boolean;
+  /** Said "bye": the slot can go to a late joiner. */
+  left: boolean;
 };
 
 const blankVitals = (slot: number): PlayerVitals => ({
@@ -189,30 +209,55 @@ export class CoopSurvivalNet implements MissionNet {
   private readonly tmp2 = new THREE.Vector3();
   private readonly tmp3 = new THREE.Vector3();
 
+  /**
+   * Built for a roster member only. A late joiner first gets a slot from the
+   * host (lateJoin.ts requestLateJoin → host admit), then builds its net from
+   * the roster that now lists it, like a rejoin.
+   */
   constructor(private readonly setup: CoopMatchSetup) {
     const self = setup.roster.find((r) => r.id === setup.transport.selfId);
     if (!self) throw new Error("Not in this match's roster");
     this.slot = self.slot;
     this.role = setup.transport.selfId === setup.hostId ? "host" : "client";
-    this.rates = netRates(setup.roster.length);
-    this.encoder = new SnapshotEncoder(this.rates.keyframeEvery);
-    for (const entry of setup.roster) {
-      if (entry.slot === this.slot) continue;
-      this.peers.set(entry.slot, {
-        entry, slot: entry.slot, name: entry.name, avatar: null, clock: new ClockSync(), last: null,
-        lastHeard: performance.now(), connected: true, heard: false, pendingShots: 0, shotsTotal: 0, shotTimer: 0,
-        vitals: blankVitals(entry.slot), wasDowned: false,
-        state: new PlayerState(), wallet: new Wallet(), combatant: null, pos: new THREE.Vector3(), speed: 0,
-        claims: [], explosions: [], buys: [], upgrades: new Map(), upgradedDefs: new Map(), interact: false, heliHits: [], lastRewardShot: -1, lastExplosion: -1e9,
-      });
-    }
+    this.rosterList = setup.roster.slice(0, NET.MAX_PLAYERS);
+    this._rates = netRates(this.rosterList.length);
+    this.encoder = new SnapshotEncoder(this._rates.keyframeEvery);
+    for (const entry of this.rosterList) if (entry.slot !== this.slot) this.addPeer(entry);
   }
 
-  /** Send rates for this room size, within NET.MSG_BUDGET (see protocol.ts). */
-  readonly rates: NetRates;
+  private _rates: NetRates;
+  /** Send rates for this room size, within NET.MSG_BUDGET (see protocol.ts); recomputed when someone joins. */
+  get rates(): NetRates {
+    return this._rates;
+  }
+
+  /** The match roster, late joiners included. */
+  private readonly rosterList: RosterEntry[];
+  get roster(): readonly RosterEntry[] {
+    return this.rosterList;
+  }
+  /** Bumped on every late join; the roster rides snapshots once it's non-zero. */
+  private rosterVersion = 0;
+  private rosterSentVersion = 0;
+  private rosterAcc = 0;
+  private readonly peerById = new Map<string, Peer>();
+  private readonly joinAsks = new Map<string, number>();
+  /** Host: the AI's list of remote player targets (late joiners are added to it). */
+  private aiTargets: Combatant[] | null = null;
+
+  /** Set when the match ended under a client because the host is gone. */
+  endReason: NetEndReason | null = null;
+
+  /**
+   * This player's own late-join state: "waiting" while the host keeps them
+   * out until the next wave break (they show as KIA), else null.
+   */
+  get lateJoinState(): "waiting" | null {
+    return this.myVitals?.joining ? "waiting" : null;
+  }
 
   get playerCount() {
-    return this.setup.roster.length;
+    return this.rosterList.length;
   }
 
   get busy() {
@@ -251,31 +296,19 @@ export class CoopSurvivalNet implements MissionNet {
     const { yaw } = ctx.spawnPoint(this.tmp2);
     this.spawnLocal(this.tmp2.x + ox, this.tmp2.z + oz, yaw);
 
-    for (const p of this.peers.values()) {
-      p.avatar = new RemoteAvatar(ctx.scene, p.name, p.entry.operator, p.entry.look);
-      if (this.role === "host") {
-        const op = OPERATORS[p.entry.operator] ?? OPERATORS.ridge;
-        p.state.reset(op.maxHealth, op.startArmor);
-        p.combatant = this.makeCombatant(p);
-      }
-    }
+    for (const p of this.peers.values()) this.preparePeer(p);
     if (this.role === "host") {
+      this.aiTargets = [...this.peers.values()].map((p) => p.combatant!);
       mode.agents.net = {
-        targets: [...this.peers.values()].map((p) => p.combatant!),
+        targets: this.aiTargets,
         onShot: (ag) => this.shotsBy.set(ag.id, (this.shotsBy.get(ag.id) ?? 0) + 1),
       };
       this.lastPhase = mode.waves.phase;
       this.lastWave = mode.waves.wave;
     }
 
-    this.offs.push(t.on("s", (p) => this.onState(p as StatePayload & { m?: string })));
-    this.offs.push(t.on("snap", (p) => {
-      const sp = p as SnapshotPayload & { m?: string };
-      if (this.role !== "client" || sp?.m !== this.setup.matchId) return;
-      if (typeof sp.h === "string") this.onState({ m: sp.m, b: sp.h }); // host pose
-      this.snapQueue.push(sp);
-      this.snapArrivals.push(performance.now());
-    }));
+    this.offs.push(t.on("s", (p) => this.onState(p as StatePayload & { m?: string; j?: number })));
+    this.offs.push(t.on("snap", (p) => this.onSnap(p as SnapshotPayload & { m?: string })));
     this.offs.push(t.on("bye", (p) => this.onBye(p as { id: string; m?: string })));
     this.offs.push(t.onPresence((list) => {
       if (this.role !== "client") return;
@@ -284,6 +317,170 @@ export class CoopSurvivalNet implements MissionNet {
       else if (this.hostGoneSince < 0) this.hostGoneSince = performance.now();
     }));
     this.lastSnapAt = performance.now();
+  }
+
+  /** Client: queue a snapshot, only from this match's host. */
+  private onSnap(sp: SnapshotPayload & { m?: string }) {
+    if (this.role !== "client" || !sp || sp.m !== this.setup.matchId || sp.f !== this.setup.hostId || typeof sp.b !== "string") return;
+    if (typeof sp.h === "string") this.onState({ m: sp.m, f: sp.f, b: sp.h }); // host pose
+    this.snapQueue.push(sp);
+    this.snapArrivals.push(performance.now());
+  }
+
+  private addPeer(entry: RosterEntry): Peer {
+    const p: Peer = {
+      entry, slot: entry.slot, name: entry.name, avatar: null, clock: new ClockSync(), last: null,
+      lastHeard: performance.now(), connected: true, heard: false, pendingShots: 0, shotsTotal: 0, shotTimer: 0,
+      vitals: blankVitals(entry.slot), wasDowned: false,
+      state: new PlayerState(), wallet: new Wallet(), combatant: null, pos: new THREE.Vector3(), speed: 0,
+      claims: [], explosions: [], buys: [], upgrades: new Map(), upgradedDefs: new Map(), interact: false, heliHits: [], lastRewardShot: -1, lastExplosion: -1e9,
+      joining: false, left: false,
+    };
+    this.peers.set(entry.slot, p);
+    this.peerById.set(entry.id, p);
+    this.peerOrder.length = 0;
+    return p;
+  }
+
+  /** Avatar, and on the host the authoritative vitals + AI combatant (once attached). */
+  private preparePeer(p: Peer) {
+    p.avatar = this.createAvatar(p.entry);
+    if (this.role === "host") {
+      const op = OPERATORS[p.entry.operator] ?? OPERATORS.ridge;
+      p.state.reset(op.maxHealth, op.startArmor);
+      p.combatant = this.makeCombatant(p);
+    }
+  }
+
+  /** Overridable so tests can run without WebGL / canvas. */
+  protected createAvatar(entry: RosterEntry): RemoteAvatar {
+    return new RemoteAvatar(this.ctx.scene, entry.name, entry.operator, entry.look);
+  }
+
+  /** Drop a peer whose slot went to someone else. */
+  private removePeer(p: Peer) {
+    p.avatar?.dispose();
+    p.avatar = null;
+    if (this.peers.get(p.slot) === p) this.peers.delete(p.slot);
+    if (this.peerById.get(p.entry.id) === p) this.peerById.delete(p.entry.id);
+    if (this.aiTargets && p.combatant) {
+      const i = this.aiTargets.indexOf(p.combatant);
+      if (i >= 0) this.aiTargets.splice(i, 1);
+    }
+    this.peerOrder.length = 0;
+  }
+
+  /** Put `entry` into the roster (replacing whoever held its slot) and build its peer. */
+  private setRosterEntry(entry: RosterEntry): Peer {
+    const old = this.peers.get(entry.slot);
+    if (old) this.removePeer(old);
+    const i = this.rosterList.findIndex((r) => r.slot === entry.slot);
+    if (i >= 0) this.rosterList[i] = entry;
+    else this.rosterList.push(entry);
+    this.rosterList.sort((a, b) => a.slot - b.slot);
+    const p = this.addPeer(entry);
+    if (this.ctx) {
+      this.preparePeer(p);
+      if (this.aiTargets && p.combatant) this.aiTargets.push(p.combatant);
+    }
+    this._rates = netRates(this.rosterList.length);
+    this.encoder.setKeyframeEvery(this._rates.keyframeEvery);
+    this.rosterVersion++;
+    return p;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Late join
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Host: give `peerId` (a player in the room's presence) a free slot in the
+   * running match. Returns their roster entry (also when they already have
+   * one), or null: not the host, match over, unknown peer or no free slot.
+   *
+   * The new peer gets an avatar everywhere (roster event), a keyframe plus
+   * doors, drums and mission state as soon as their net is heard, and spawns
+   * at the team spawn once it's safe: right away between waves and in
+   * missions (next to the host), else at the next wave break. Until then
+   * they sit out as KIA (vitals `joining`).
+   */
+  admit(peerId: string): RosterEntry | null {
+    if (this.role !== "host" || !this.mode || this.mode.ended || this.ended) return null;
+    if (peerId === this.setup.transport.selfId) return null;
+    const known = this.peerById.get(peerId);
+    if (known && !known.left) return known.entry;
+    const meta = this.setup.transport.peers().find((m) => m.id === peerId);
+    if (!meta) return null;
+    const slot = this.freeSlot();
+    if (slot < 0) return null;
+    const entry: RosterEntry = {
+      id: peerId,
+      name: String(meta.name ?? "Operator").slice(0, 24),
+      slot,
+      operator: meta.operator in OPERATORS ? meta.operator : "ridge",
+      ...(meta.look ? { look: meta.look } : {}),
+    };
+    const p = this.setRosterEntry(entry);
+    p.joining = true;
+    p.state.dead = true; // sits out until spawnJoiner
+    p.state.health = 0;
+    // Funds they'd have earned by now, like skipping waves at launch.
+    if (!this.mode.mission) p.wallet.money += ECONOMY.catchUpPerWave * Math.max(0, this.mode.waves.wave - 1);
+    this.fillVitals(p.vitals, p.state, p.wallet, p.slot, true, false, true);
+    this.ctx.hud.killfeed(p.name, "", "JOINING", false);
+    this.setup.onRosterChange?.(this.rosterList.slice());
+    return entry;
+  }
+
+  /** Lowest unused slot, else the slot of someone who left and isn't in the room any more. */
+  private freeSlot() {
+    for (let s = 0; s < NET.MAX_PLAYERS; s++) if (s !== this.slot && !this.peers.has(s)) return s;
+    const present = this.setup.transport.peers();
+    for (const p of this.peers.values()) {
+      if ((p.left || !p.connected) && !present.some((m) => m.id === p.entry.id)) return p.slot;
+    }
+    return -1;
+  }
+
+  /** Host: a player outside the roster asks to join. */
+  private onJoinRequest(id: string) {
+    if (this.role !== "host" || !this.mode || this.mode.ended) return;
+    const member = this.peerById.get(id);
+    if (member && !member.left) {
+      // Already in: they may have missed the roster, send it again.
+      this.rosterSentVersion = -1;
+      return;
+    }
+    const now = performance.now();
+    if (now - (this.joinAsks.get(id) ?? -1e9) < JOIN_REQUEST_GAP) return;
+    this.joinAsks.set(id, now);
+    if (this.setup.onJoinRequest) this.setup.onJoinRequest(id);
+    else this.admit(id);
+  }
+
+  /** Survival spawns joiners between waves only; missions have no breaks, so right away. */
+  private canSpawnJoiner() {
+    return !!this.mode.mission || this.mode.waves.phase !== "combat";
+  }
+
+  /** Host: put a waiting late joiner on their feet at a safe spot. */
+  private spawnJoiner(p: Peer) {
+    const op = OPERATORS[p.entry.operator] ?? OPERATORS.ridge;
+    p.joining = false;
+    p.state.reset(op.maxHealth, op.startArmor);
+    const [ox, oz] = SPAWN_OFFSETS[p.slot % SPAWN_OFFSETS.length];
+    let x: number, z: number;
+    if (this.mode.mission && this.mode.state.alive) {
+      // Missions: next to the host, wherever the squad has got to.
+      x = this.ctx.player.position.x + ox;
+      z = this.ctx.player.position.z + oz;
+    } else {
+      this.ctx.spawnPoint(this.tmp2);
+      x = this.tmp2.x + ox;
+      z = this.tmp2.z + oz;
+    }
+    p.pos.set(x, p.pos.y, z);
+    this.events.push({ k: "respawn", to: p.slot, x, z });
   }
 
   private spawnLocal(x: number, z: number, yaw: number) {
@@ -326,7 +523,7 @@ export class CoopSurvivalNet implements MissionNet {
   dispose() {
     for (const off of this.offs) off();
     this.offs.length = 0;
-    this.setup.transport.send("bye", { id: this.setup.transport.selfId, m: this.setup.matchId });
+    this.setup.transport.send("bye", { id: this.setup.transport.selfId, m: this.setup.matchId, f: this.setup.transport.selfId });
     for (const p of this.peers.values()) p.avatar?.dispose();
     for (const e of this.proxies.values()) {
       if (e.laser) this.ctx.scene.remove(e.laser);
@@ -352,22 +549,33 @@ export class CoopSurvivalNet implements MissionNet {
   // Inbound
   // ---------------------------------------------------------------------------
 
-  private onState(payload: StatePayload & { m?: string }) {
-    if (!payload || typeof payload.b !== "string" || payload.m !== this.setup.matchId) return;
+  /**
+   * Player state from a roster member (also the host's pose out of its
+   * snapshots). Anything else is dropped before decoding: wrong match, no
+   * sender id, a sender outside the roster, or a slot that isn't theirs.
+   */
+  private onState(payload: StatePayload & { m?: string; j?: number }) {
+    if (!payload || payload.m !== this.setup.matchId || typeof payload.f !== "string") return;
+    if (payload.j === 1) return this.onJoinRequest(payload.f);
+    const p = this.peerById.get(payload.f);
+    if (!p || typeof payload.b !== "string") return;
     let msg: PlayerStateMsg | null = null;
     try {
       msg = decodePlayerState(fromBase64(payload.b));
     } catch {
       return;
     }
-    if (!msg || msg.slot === this.slot) return;
-    const p = this.peers.get(msg.slot);
-    if (!p) return;
+    if (!msg || msg.slot !== p.slot) return;
     if (p.last && ((msg.seq - p.last.seq) & 0xffff) > 0x8000) return; // stale
     const now = performance.now();
     if (this.role === "host" && (!p.connected || !p.heard)) {
+      // A (re)joining peer gets everything on the next snapshot: keyframe, drums, doors, mission, roster.
       this.encoder.forceKeyframe();
-      this.drumsVersion = -1; // a (re)joining peer gets the drum state on the next snapshot
+      this.drumsVersion = -1;
+      this.doorsVersion = -1;
+      this.msAcc = MISSION_STATE_EVERY;
+      if (this.rosterVersion > 0) this.rosterSentVersion = -1;
+      p.left = false;
     }
     if (!p.connected) {
       this.ctx.hud.killfeed(p.name, "", "RECONNECTED", false);
@@ -405,16 +613,17 @@ export class CoopSurvivalNet implements MissionNet {
   }
 
   private onBye(p: { id: string; m?: string }) {
-    if (!p || p.m !== this.setup.matchId) return;
+    if (!p || p.m !== this.setup.matchId || typeof p.id !== "string") return;
     if (p.id === this.setup.hostId && this.role === "client") {
-      this.hostLost("THE HOST LEFT THE MATCH");
+      this.hostLost("host-left");
       return;
     }
-    for (const peer of this.peers.values()) {
-      if (peer.entry.id === p.id && peer.connected) {
-        peer.connected = false;
-        this.ctx.hud.killfeed(peer.name, "", "LEFT", false);
-      }
+    const peer = this.peerById.get(p.id);
+    if (!peer) return;
+    peer.left = true;
+    if (peer.connected) {
+      peer.connected = false;
+      this.ctx.hud.killfeed(peer.name, "", "LEFT", false);
     }
   }
 
@@ -483,7 +692,7 @@ export class CoopSurvivalNet implements MissionNet {
       ...this.localActions.wire(),
     };
     this.lastShots = shots;
-    const payload: StatePayload & { m: string } = { m: this.setup.matchId, b: toBase64(encodePlayerState(msg)) };
+    const payload: StatePayload & { m: string } = { m: this.setup.matchId, f: this.setup.transport.selfId, b: toBase64(encodePlayerState(msg)) };
     if (this.claims.length) payload.c = this.claims.splice(0, MAX_CLAIMS_PER_MSG);
     if (this.explosions.length) payload.x = this.explosions.splice(0);
     if (this.buys.length) payload.buy = this.buys.splice(0);
@@ -518,7 +727,9 @@ export class CoopSurvivalNet implements MissionNet {
         const res = p.state.update(dt, reviving || self, self ? PLAYER.selfReviveTime : PLAYER.reviveTime);
         if (res === "revived" && self) p.state.selfRevives = Math.max(0, p.state.selfRevives - 1);
       }
-      this.fillVitals(p.vitals, p.state, p.wallet, p.slot, p.connected, !!p.last?.ready);
+      // Late joiners come in once their net is up and it's safe.
+      if (p.joining && p.heard && p.connected && !mode.ended && this.canSpawnJoiner()) this.spawnJoiner(p);
+      this.fillVitals(p.vitals, p.state, p.wallet, p.slot, p.connected, !!p.last?.ready, p.joining);
     }
 
     // Wave flow side effects for remote players.
@@ -551,6 +762,7 @@ export class CoopSurvivalNet implements MissionNet {
     }
 
     this.syncDrums(dt);
+    this.syncRoster(dt);
 
     // Missions: resend the full state now and then (covers lost events / late snapshots), stream gunships.
     if (mode.mission) {
@@ -567,7 +779,9 @@ export class CoopSurvivalNet implements MissionNet {
     }
 
     if (mode.ended && !this.endEvent) {
-      const earned = new Array(this.playerCount).fill(0);
+      let n = this.slot + 1;
+      for (const p of this.peers.values()) n = Math.max(n, p.slot + 1);
+      const earned = new Array(n).fill(0);
       earned[this.slot] = mode.wallet.earned;
       for (const p of this.peers.values()) earned[p.slot] = p.wallet.earned;
       this.endEvent = { k: "end", victory: mode.mission ? mode.mission.victory : w.phase === "victory", earned };
@@ -575,8 +789,10 @@ export class CoopSurvivalNet implements MissionNet {
     }
   }
 
-  private fillVitals(v: PlayerVitals, s: PlayerState, wallet: Wallet, slot: number, connected: boolean, ready: boolean) {
+  private fillVitals(v: PlayerVitals, s: PlayerState, wallet: Wallet, slot: number, connected: boolean, ready: boolean, joining = false) {
     v.slot = slot;
+    if (joining) v.joining = true;
+    else if (v.joining) delete v.joining;
     v.downed = s.downed;
     v.dead = s.dead;
     v.beingRevived = s.downed && !s.dead && this.isBeingRevived(slot);
@@ -714,6 +930,17 @@ export class CoopSurvivalNet implements MissionNet {
     this.events.push({ k: "drums", s: drums.states() });
   }
 
+  /** Host: once anyone joined mid-match, the roster rides snapshots on change and every couple of seconds. */
+  private syncRoster(dt: number) {
+    if (this.rosterVersion === 0) return;
+    this.rosterAcc += dt;
+    if (this.rosterSentVersion === this.rosterVersion && this.rosterAcc < ROSTER_EVERY) return;
+    this.rosterAcc = 0;
+    this.rosterSentVersion = this.rosterVersion;
+    for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].k === "roster") this.events.splice(i, 1);
+    this.events.push({ k: "roster", r: this.rosterList });
+  }
+
   /** Host: a client's bullets hit drums. Only drums within gun range of where we last saw them. */
   private applyDrumHits(p: Peer, list: unknown[]) {
     const drums = this.drums;
@@ -790,6 +1017,11 @@ export class CoopSurvivalNet implements MissionNet {
     }
     for (const p of this.peers.values()) {
       if (!p.state.dead) continue;
+      if (p.joining) {
+        // Not loaded in yet: they spawn once heard (hostSimulate).
+        if (p.heard) this.spawnJoiner(p);
+        continue;
+      }
       p.state.reset(p.state.maxHealth, 0);
       const [ox, oz] = SPAWN_OFFSETS[p.slot % 4];
       this.events.push({ k: "respawn", to: p.slot, x: this.tmp2.x + ox, z: this.tmp2.z + oz });
@@ -829,6 +1061,8 @@ export class CoopSurvivalNet implements MissionNet {
     if (this.role !== "host") return;
     for (const p of this.peers.values()) {
       if (onlyDead && !p.state.dead) continue;
+      if (p.joining && !p.heard) continue;
+      p.joining = false;
       p.state.reset(p.state.maxHealth, onlyDead ? 0 : (OPERATORS[p.entry.operator] ?? OPERATORS.ridge).startArmor);
       const [ox, oz] = SPAWN_OFFSETS[p.slot % SPAWN_OFFSETS.length];
       this.events.push({ k: "respawn", to: p.slot, x: x + ox, z: z + oz });
@@ -982,7 +1216,7 @@ export class CoopSurvivalNet implements MissionNet {
       time: now, wave: w.wave, phase: phaseCode(w.phase), timer: w.timer,
       remaining: w.remaining(mode.agents.enemiesAlive), players, enemies,
     });
-    const payload: SnapshotPayload & { m: string } = { m: this.setup.matchId, b: toBase64(bytes), h: this.buildState(now).b };
+    const payload: SnapshotPayload & { m: string } = { m: this.setup.matchId, f: this.setup.transport.selfId, b: toBase64(bytes), h: this.buildState(now).b };
     const events = this.events.splice(0);
     if (this.endEvent && this.endRepeats > 0) {
       events.push(this.endEvent);
@@ -1014,7 +1248,10 @@ export class CoopSurvivalNet implements MissionNet {
         this.hostClock.observe(snap.time, arrived);
         this.applyWaves(snap.wave, snap.phase, snap.timer, snap.remaining);
         for (const v of snap.players) {
-          if (v.slot === this.slot) this.myVitals = v;
+          if (v.slot === this.slot) {
+            if (v.joining && !this.myVitals?.joining) this.bridge.shud.showBanner(this.mode.mission ? "JOINING THE SQUAD" : "JOINING AT THE NEXT WAVE", "YOU DEPLOY WHEN IT'S SAFE", 4, "#86c7ff");
+            this.myVitals = v;
+          }
           else {
             const p = this.peers.get(v.slot);
             if (p) p.vitals = v;
@@ -1157,6 +1394,10 @@ export class CoopSurvivalNet implements MissionNet {
         if (Array.isArray(ev.s)) this.drums?.applyStates(ev.s);
         return;
       }
+      case "roster": {
+        this.applyRoster(ev.r);
+        return;
+      }
       case "wv": {
         if (typeof ev.t === "string") this.bridge.shud.showBanner(ev.t, String(ev.s ?? ""), 3.4, typeof ev.c === "string" ? ev.c : "#f2efe6");
         return;
@@ -1187,18 +1428,38 @@ export class CoopSurvivalNet implements MissionNet {
     return this.peers.get(slot)?.name ?? "Squad";
   }
 
-  private hostLost(reason: string) {
+  /** Client: adopt the host's roster (late joiners get an avatar; a reused slot swaps its player). */
+  private applyRoster(raw: unknown) {
+    const list = parseRoster(raw);
+    if (!list) return;
+    let changed = false;
+    for (const entry of list) {
+      if (entry.slot === this.slot || entry.id === this.setup.transport.selfId) continue;
+      const cur = this.peers.get(entry.slot);
+      if (cur && cur.entry.id === entry.id) continue;
+      const elsewhere = this.peerById.get(entry.id);
+      if (elsewhere) this.removePeer(elsewhere);
+      this.setRosterEntry(entry);
+      changed = true;
+    }
+    if (changed) this.setup.onRosterChange?.(this.rosterList.slice());
+  }
+
+  /** Client: the host is gone. The lobby shows `NET_END_TEXT[reason]` (lateJoin.ts). */
+  private hostLost(reason: NetEndReason) {
     if (this.ended || this.mode.ended) return;
     this.ended = true;
-    this.bridge.shud.showBanner(reason, "MATCH ENDED", 4, "#ff8a6a");
+    this.endReason = reason;
+    this.bridge.shud.showBanner(reason === "host-left" ? "THE HOST LEFT" : "LOST CONNECTION TO THE HOST", "BACK TO THE PARTY LOBBY", 4, "#ff8a6a");
+    this.setup.onHostGone?.(reason);
     this.mode.end(false);
   }
 
   private clientWatchdog(now: number) {
     if (this.mode.ended) return;
     const silent = now - this.lastSnapAt;
-    if (silent > NET.HOST_TIMEOUT_MS) return this.hostLost("LOST CONNECTION TO THE HOST");
-    if (this.hostGoneSince >= 0 && now - this.hostGoneSince > 3000 && silent > 1500) return this.hostLost("THE HOST LEFT THE MATCH");
+    if (silent > NET.HOST_TIMEOUT_MS) return this.hostLost("host-lost");
+    if (this.hostGoneSince >= 0 && now - this.hostGoneSince > 3000 && silent > 1500) return this.hostLost("host-left");
     if (silent > 1500 && now - this.statusBannerAt > 2500) {
       this.statusBannerAt = now;
       this.bridge.shud.showBanner("CONNECTION INTERRUPTED", "RECONNECTING…", 2, "#ffc845");
@@ -1511,7 +1772,7 @@ export class CoopSurvivalNet implements MissionNet {
         name: p.name,
         health: v.health,
         max: v.maxHealth,
-        status: !p.connected ? "OFFLINE" : v.dead ? "KIA" : v.downed ? `DOWN ${Math.ceil(v.bleed)}s` : canShop && v.ready ? "READY" : "",
+        status: !p.connected ? "OFFLINE" : v.joining ? "JOINING" : v.dead ? "KIA" : v.downed ? `DOWN ${Math.ceil(v.bleed)}s` : canShop && v.ready ? "READY" : "",
       });
     }
   }

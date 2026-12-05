@@ -165,6 +165,11 @@ export type PlayerVitals = {
   revive: number;
   selfRevives: number;
   money: number;
+  /**
+   * Late joiner waiting for the next wave break (flag bit 32, added later:
+   * older clients ignore the bit). Only present when set.
+   */
+  joining?: boolean;
 };
 
 export type SnapshotFrame = {
@@ -218,7 +223,7 @@ function quantizeEnemy(e: EnemyRec): QEnemy {
 
 function writePlayer(w: ByteWriter, p: PlayerVitals) {
   w.u8(p.slot);
-  w.u8((p.downed ? 1 : 0) | (p.dead ? 2 : 0) | (p.beingRevived ? 4 : 0) | (p.connected ? 8 : 0) | (p.ready ? 16 : 0));
+  w.u8((p.downed ? 1 : 0) | (p.dead ? 2 : 0) | (p.beingRevived ? 4 : 0) | (p.connected ? 8 : 0) | (p.ready ? 16 : 0) | (p.joining ? 32 : 0));
   w.u16(Math.ceil(p.health));
   w.u16(p.maxHealth);
   w.u8(Math.ceil(p.armor));
@@ -231,7 +236,7 @@ function writePlayer(w: ByteWriter, p: PlayerVitals) {
 function readPlayer(r: ByteReader): PlayerVitals {
   const slot = r.u8();
   const f = r.u8();
-  return {
+  const v: PlayerVitals = {
     slot,
     downed: (f & 1) !== 0,
     dead: (f & 2) !== 0,
@@ -246,6 +251,8 @@ function readPlayer(r: ByteReader): PlayerVitals {
     selfRevives: r.u8(),
     money: r.u32(),
   };
+  if (f & 32) v.joining = true;
+  return v;
 }
 
 /**
@@ -259,7 +266,12 @@ export class SnapshotEncoder {
   private readonly baseline = new Map<number, QEnemy>();
   private readonly seen = new Set<number>();
 
-  constructor(private readonly keyframeEvery: number = NET.KEYFRAME_EVERY) {}
+  constructor(private keyframeEvery: number = NET.KEYFRAME_EVERY) {}
+
+  /** Rates change when a player joins mid-match. */
+  setKeyframeEvery(n: number) {
+    this.keyframeEvery = Math.max(1, Math.round(n));
+  }
 
   /** Next snapshot is a keyframe (a peer joined / reconnected). */
   forceKeyframe() {
@@ -574,7 +586,19 @@ export type StateExtras = {
   dr?: [number, number][];
   /** Fuel drum hits (client → host; hosts that predate drums ignore it): drum indices in map order, one per bullet. */
   dh?: number[];
+  /**
+   * Sender's user id (added with late join). Peers drop state from anyone
+   * outside the roster, or whose decoded slot isn't the one the roster gives
+   * that id; older peers ignore the field.
+   */
+  f?: string;
 };
+
+/**
+ * Late join request, on the "s" event with no `b` (so hosts that predate it
+ * drop it unread): a player outside the roster asks the host for a slot.
+ */
+export type JoinRequestPayload = { m: string; f: string; j: 1 };
 
 /** Host → peers events on a snapshot. */
 export type HostEvent =
@@ -608,8 +632,19 @@ export type HostEvent =
    * DRUM_* in world/interaction/explosives): on change and every couple of
    * seconds. The blast itself travels as a normal "fx" event.
    */
-  | { k: "drums"; s: number[] };
+  | { k: "drums"; s: number[] }
+  // ---- Late join (added later; older clients skip unknown kinds) ----
+  /**
+   * The match roster, on change and every couple of seconds once anyone has
+   * joined mid-match: clients add avatars for new slots, a waiting joiner
+   * learns it was admitted.
+   */
+  | { k: "roster"; r: { id: string; name: string; slot: number; operator: string; look?: unknown }[] };
 
-/** `h`: the host's own player state (same encoding as StatePayload.b). */
-export type SnapshotPayload = { b: string; e?: HostEvent[]; h?: string };
+/**
+ * `h`: the host's own player state (same encoding as StatePayload.b).
+ * `f`: the host's user id (added with late join): clients drop snapshots
+ * whose `f` isn't the match host.
+ */
+export type SnapshotPayload = { b: string; e?: HostEvent[]; h?: string; f?: string };
 export type StatePayload = { b: string } & StateExtras;

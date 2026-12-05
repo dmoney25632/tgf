@@ -33,7 +33,7 @@ The free tier is enough.
 
 ## 2. Run the migrations
 
-There are seven files in `supabase/migrations/`, and they run oldest first:
+There are eight files in `supabase/migrations/`, and they run oldest first:
 
 | Migration | Adds |
 | --- | --- |
@@ -44,6 +44,7 @@ There are seven files in `supabase/migrations/`, and they run oldest first:
 | `…_mission_runs` | Fastest-clear mission boards (`mission_runs`, `record_mission_run()`), solo and co-op kept apart |
 | `…_leaderboard_v2` | Furthest wave per difficulty (`survival_bests`), fuller career stats, `survival_board()` / `mission_board()` / `leaderboard_rows()` |
 | `…_mission_runs_nightjar` | Adds the Nightjar stealth op to the mission boards |
+| `…_friends` | Friends and party invites (`friendships`, `party_invites`, `send_friend_request()` and friends) and Realtime policies for private `user:<id>` presence channels. **Required for the Friends panel**: apply it to existing projects too. |
 
 **With the CLI:**
 
@@ -57,7 +58,7 @@ npx supabase db push --db-url "$DIRECT_URL"
 
 **Without the CLI:** paste each file into the **SQL Editor** and run them in order.
 
-**Check it worked:** **Database → Tables** should list all six tables with RLS enabled, and **Advisors → Security** should report no errors.
+**Check it worked:** **Database → Tables** should list all eight tables with RLS enabled, and **Advisors → Security** should report no errors.
 
 ## 3. Email sign-up
 
@@ -77,7 +78,7 @@ npx supabase db push --db-url "$DIRECT_URL"
 
 ## 4. Realtime (online co-op)
 
-The `realtime_coop_channels` migration lets signed-in users use **Broadcast** and **Presence** on private channels named `coop:<ROOM>`; everything else is denied. Under **Realtime → Settings**, turn **off** "Allow public access" so that only authorized channels work.
+The `realtime_coop_channels` migration lets signed-in users use **Broadcast** and **Presence** on private channels named `coop:<ROOM>`. The `friends` migration adds private `user:<id>` channels: the owner reads and writes, accepted friends read presence only. Everything else is denied. Under **Realtime → Settings**, turn **off** "Allow public access" so that only authorized channels work.
 
 ## 5. OAuth (optional)
 

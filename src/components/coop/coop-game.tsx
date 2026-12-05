@@ -8,6 +8,7 @@ import type { EngineEvent, MatchSummary } from "@/game/core/GameMode";
 import type { SurvivalGameMode } from "@/game/survival/SurvivalGameMode";
 import type { CoopSurvivalNet } from "@/game/net/CoopSurvivalNet";
 import type { NetTransport, RoomSettings, RosterEntry } from "@/game/net/transport";
+import type { NetEndReason } from "@/game/net/lateJoin";
 import type { OperatorId } from "@/game/survival/config";
 import type { CharacterLook } from "@/game/character";
 import type { WeaponId } from "@/game/weapons/weapons";
@@ -36,13 +37,24 @@ export function CoopGame({
   loadout,
   callsign,
   onExit,
+  onRosterChange,
+  onHostGone,
 }: {
   launch: CoopLaunch;
   transport: NetTransport;
   loadout: CoopLoadout;
   callsign: string;
   onExit: () => void;
+  /** Late join changed the match roster (the host republishes it in presence). */
+  onRosterChange?: (roster: RosterEntry[]) => void;
+  /** Client: the host left or went silent; the party lobby takes over. */
+  onHostGone?: (reason: NetEndReason) => void;
 }) {
+  // The net is built once per match: it calls the latest handlers through this ref.
+  const handlers = useRef({ onRosterChange, onHostGone });
+  useEffect(() => {
+    handlers.current = { onRosterChange, onHostGone };
+  }, [onRosterChange, onHostGone]);
   const hostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const [ready, setReady] = useState(false);
@@ -85,7 +97,15 @@ export function CoopGame({
     ])
       .then(([{ GameEngine }, { CoopSurvivalNet }, { coopRoomMap, coopMission }, webgpu]) => {
         if (cancelled || !hostRef.current) return;
-        const net: CoopSurvivalNet = new CoopSurvivalNet({ transport, matchId: launch.matchId, hostId: launch.hostId, roster: launch.roster, settings: launch.settings });
+        const net: CoopSurvivalNet = new CoopSurvivalNet({
+          transport,
+          matchId: launch.matchId,
+          hostId: launch.hostId,
+          roster: launch.roster,
+          settings: launch.settings,
+          onRosterChange: (r) => handlers.current.onRosterChange?.(r),
+          onHostGone: (reason) => handlers.current.onHostGone?.(reason),
+        });
         const s = launch.settings;
         const m = coopMission(s.missionId);
         engine = new GameEngine(hostRef.current, {
