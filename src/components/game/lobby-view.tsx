@@ -14,7 +14,13 @@ import { OperatorPreview } from "./operator-preview";
 import { PAD_FOCUS_CSS, useGamepadNav, useInputDevice } from "./gamepad";
 import { SettingsPanel, type SettingsTab } from "./settings-panel";
 import { uiSound } from "./ui-sound";
-import { ModePicker, describeMode, type ModeContext, type PlayMode } from "./mode-picker";
+import dynamic from "next/dynamic";
+import { describeMode, type ModeContext, type PlayMode } from "./mode-summary";
+// The picker draws map overviews from the full map definitions: fetch it (and
+// them) when the player opens it, not with the lobby.
+const loadModePicker = () => import("./mode-picker").then((m) => m.ModePicker);
+const ModePicker = dynamic(loadModePicker, { ssr: false });
+
 
 const sfxClick = () => uiSound("click");
 const sfxHover = () => uiSound("hover");

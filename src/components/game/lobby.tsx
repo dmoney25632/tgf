@@ -4,12 +4,12 @@ import { useEffect, useState } from "react";
 import { WEAPONS, type WeaponId } from "@/game/weapons/weapons";
 import { OPERATORS, type DifficultyId, type OperatorId, type WaveTarget } from "@/game/survival/config";
 import type { Character, CharacterLook } from "@/game/character";
-import { SURVIVAL_MAPS } from "@/game/world/maps/registry";
+import { SURVIVAL_MAP_INFO } from "@/game/world/maps/catalog";
 import { getMission } from "@/game/missions/campaign";
-import { coopMission } from "@/game/net/ids";
+import { coopMission } from "@/game/missions/coop";
 import { prefetchGameEngine } from "./prefetch-engine";
 import { LobbyView } from "./lobby-view";
-import type { PlayMode } from "./mode-picker";
+import type { PlayMode } from "./mode-summary";
 
 export type LobbyChoice = {
   mode: "survival" | "range";
@@ -70,7 +70,7 @@ export function modeFromChoice(c: LobbyChoice, online: boolean): PlayMode {
   if (c.pick === "mission" && mission) return { kind: "mission", missionId: mission, difficulty: c.difficulty, squad: c.squad };
   if (c.pick === "world" && online) return { kind: "world" };
   if (c.pick === "range") return { kind: "range" };
-  const map = SURVIVAL_MAPS.find((m) => m.id === c.map)?.id ?? SURVIVAL_MAPS[0].id;
+  const map = SURVIVAL_MAP_INFO.find((m) => m.id === c.map)?.id ?? SURVIVAL_MAP_INFO[0].id;
   return { kind: "survival", map, difficulty: c.difficulty, waveTarget: c.waveTarget, squad: c.squad };
 }
 

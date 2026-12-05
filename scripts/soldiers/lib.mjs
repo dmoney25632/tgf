@@ -1,7 +1,8 @@
 // Shared helpers for the offline soldier conversion (node only).
 import fs from "node:fs";
 import zlib from "node:zlib";
-const NM = "/Users/dayton/dev/tgf/node_modules";
+// Repo node_modules, resolved from this file (works from any checkout).
+const NM = new URL("../../node_modules", import.meta.url).pathname;
 globalThis.self = globalThis;
 export const THREE = await import(NM + "/three/build/three.module.js");
 const { FBXLoader } = await import(NM + "/three/examples/jsm/loaders/FBXLoader.js");

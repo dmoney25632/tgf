@@ -16,12 +16,16 @@ import * as THREE from "three";
  */
 
 /** Indirect light left in the middle of a room (bounce from the openings). */
-const FLOOR = 0.24;
+export const SKY_FLOOR = 0.24;
+const FLOOR = SKY_FLOOR;
 /** Interior faces sit at the volume boundary: how much of the occlusion they get. */
-const EDGE = 0.55;
+export const SKY_EDGE = 0.55;
+const EDGE = SKY_EDGE;
 /** Distance (m) over which occlusion ramps from EDGE to full away from the walls. */
-const RAMP = 2.2;
-const MAX_VOLUMES = 8;
+export const SKY_RAMP = 2.2;
+const RAMP = SKY_RAMP;
+export const MAX_SKY_VOLUMES = 8;
+const MAX_VOLUMES = MAX_SKY_VOLUMES;
 
 export type SkyVolume = { min: THREE.Vector3; max: THREE.Vector3 };
 
@@ -50,7 +54,7 @@ float skyVisibility( vec3 p ) {
  * character materials are cached across matches, so they're patched once and
  * each map writes its own volumes here when it loads.
  */
-const SHARED = {
+export const SKY_OCCLUSION_UNIFORMS = {
   skyVolMin: { value: Array.from({ length: MAX_VOLUMES }, () => new THREE.Vector3()) },
   skyVolMax: { value: Array.from({ length: MAX_VOLUMES }, () => new THREE.Vector3()) },
   skyVolCount: { value: 0 },
@@ -68,10 +72,10 @@ export class SkyOcclusion {
   /** Make this map's volumes the live ones (call when the map loads). */
   activate() {
     this.volumes.forEach((v, i) => {
-      SHARED.skyVolMin.value[i].copy(v.min);
-      SHARED.skyVolMax.value[i].copy(v.max);
+      SKY_OCCLUSION_UNIFORMS.skyVolMin.value[i].copy(v.min);
+      SKY_OCCLUSION_UNIFORMS.skyVolMax.value[i].copy(v.max);
     });
-    SHARED.skyVolCount.value = this.volumes.length;
+    SKY_OCCLUSION_UNIFORMS.skyVolCount.value = this.volumes.length;
     activeVolumes = this.volumes;
     return this;
   }
@@ -81,7 +85,7 @@ export class SkyOcclusion {
     // A late dispose of the previous match must not clear the new map's volumes.
     if (activeVolumes !== this.volumes) return;
     activeVolumes = null;
-    SHARED.skyVolCount.value = 0;
+    SKY_OCCLUSION_UNIFORMS.skyVolCount.value = 0;
   }
 
   /**
@@ -122,7 +126,7 @@ export class SkyOcclusion {
       (m as THREE.MeshPhongMaterial).isMeshPhongMaterial;
     if (!lit) return;
     PATCHED.add(m);
-    const uniforms = SHARED;
+    const uniforms = SKY_OCCLUSION_UNIFORMS;
     const prev = m.onBeforeCompile;
     m.onBeforeCompile = (sh, renderer) => {
       prev.call(m, sh, renderer);

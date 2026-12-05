@@ -1,7 +1,7 @@
 // Rocketbox avatar -> clean, metre-scaled, atlased skinned soldier split
 // into swappable parts (body, head, helmet, equipment), in memory.
 import { THREE, loadFBX, loadTGA } from "./lib.mjs";
-const { mergeVertices } = await import("/Users/dayton/dev/tgf/node_modules/three/examples/jsm/utils/BufferGeometryUtils.js");
+const { mergeVertices } = await import(new URL("../../node_modules/three/examples/jsm/utils/BufferGeometryUtils.js", import.meta.url).href);
 
 export const SCALE = 0.0096; // cm -> m, and 1.84 m (helmet top) -> 1.77 m like the procedural rig
 export const PARTS = ["body", "head", "helmet", "equipment"];

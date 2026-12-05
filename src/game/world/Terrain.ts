@@ -96,6 +96,8 @@ export function buildTerrain(spec: TerrainSpec, lib: MaterialLibrary, quality: Q
     metalness: 0,
   });
   mat.name = "ih-terrain";
+  // The WebGPU pipeline rebuilds this splat shader in TSL from the same uniforms.
+  mat.userData.terrainUniforms = uniforms;
   const sync = () => {
     const g = lib.textures("ground"), v = lib.textures("gravel");
     mat.map = g.albedo;

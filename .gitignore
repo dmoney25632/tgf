@@ -46,8 +46,10 @@ supabase/.branches
 *.tsbuildinfo
 next-env.d.ts
 
-# local agent settings
-.claude/settings.local.json
+# local agent state (worktrees, launch configs, personal settings);
+# a shared .claude/settings.json may be committed
+/.claude/*
+!/.claude/settings.json
 
 # Blender art pipeline previews / bake scratch
 /art/previews/

@@ -1,13 +1,13 @@
 # Performance
 
-Budgets, how the game hits them, and how to measure. Asset licensing is covered in `docs/ASSET_SOURCES.md`.
+Budgets, how the game hits them, and how to measure. Graphics internals are in [RENDERING.md](RENDERING.md); asset licensing is in [ASSET_SOURCES.md](ASSET_SOURCES.md).
 
 ## Budgets
 
-| What | Budget | Measured (Nov 2026) |
+| What | Budget | Measured (Dec 2026) |
 | --- | --- | --- |
-| Initial JS on `/`, `/login`, `/signup`, `/leaderboard`, `/account`, `/credits` | < 180 kB gzip, no Three.js | 156 kB (`/`), 171 kB (auth pages), 154 kB (`/leaderboard`), no Three.js |
-| Initial JS on `/play/[gameId]` | < 180 kB gzip; Three.js and the engine load lazily | 298 kB (over budget: the co-op party UI and supabase-js, ~70 kB gzip, load with the lobby), plus an 82 kB gzip lazy Three.js chunk that the lobby prefetches when idle |
+| Initial JS on `/`, `/login`, `/signup`, `/leaderboard`, `/account`, `/credits` | < 180 kB gzip, no Three.js | 156 kB (`/`), 172 kB (auth pages), 155 kB (`/leaderboard`), no Three.js |
+| Initial JS on `/play/[gameId]` | < 180 kB gzip; Three.js and the engine load lazily | 212 kB (still over: the lobby carries mission data and the shared site chunks). The co-op room, mode picker (map previews) and in-match overlays are lazy chunks, prefetched when idle or at match start. Three.js is an 82 kB gzip lazy chunk |
 | First-match download, High/Medium | < 30 MB | about 29.5 MB (est. 47 MB before re-encoding) |
 | First-match download, Low | < 15 MB | about 13.9 MB (est. 43 MB before 512 variants) |
 | Frame time | Display refresh, up to 144 Hz. Adaptive quality aims for `1000 / min(refresh, 144)` ms × 1.2 | High at 1024×768: 2.1 ms CPU p50 (3.1 p95), 299 draw calls |
@@ -33,10 +33,12 @@ Returning players download only the assets that changed: asset URLs carry a cont
 - `npm run assets:optimize` (macOS `sips`, no npm deps) re-encodes JPEGs (q80; normals q85) and writes `<kind>_512.jpg` variants for texture sets. It is idempotent: a size ledger in `scripts/optimized-assets.txt` means that re-running it after new assets land only touches the new files. Run it whenever assets are added. `public/assets` went from 48 MB to 33 MB, and texture sets from 23.4 MB to 14.1 MB (3.2 MB for the 512 variants).
 - The Low preset (`maxTextureSize <= 512`) requests the `_512` variants and falls back to the full file if a variant is missing.
 - Images are decoded and resized off the main thread (`createImageBitmap`, pre-flipped, no colour conversion), with an `<img>` fallback.
-- **KTX2 / meshopt.** `AssetLoader` loads glTFs that use `EXT_meshopt_compression` or `KHR_texture_basisu` and fetches the decoders only for those files. Encoding needs `gltfpack` and KTX-Software, which aren't installed here. `npm run assets:ktx2` does a dry run, and `npm run assets:ktx2 -- --write` re-packs the models and copies the Basis transcoder to `public/assets/basis/`. Moving texture sets to `.ktx2` also needs a manifest change and a KTX2 path in `Materials.ts`.
+- **KTX2 / meshopt.** `AssetLoader` loads glTFs that use `EXT_meshopt_compression` or `KHR_texture_basisu` and fetches the decoders only for those files. Encoding uses the npm devDependencies `gltfpack` and `ktx2-encoder` (WASM), so no system tools are needed. `npm run assets:ktx2` does a dry run; `npm run assets:ktx2 -- --write` re-packs the models and copies the Basis transcoder to `public/assets/basis/`.
 - The HDRI (2k `.hdr`, 4.4 MB) loads only on Medium and High.
 
 ## Runtime
+
+- **Two renderers.** WebGL2 by default; WebGPU behind `?renderer=webgpu` (see [RENDERING.md](RENDERING.md)). They share the dynamic-resolution controller (`render/dynamicResolution.ts`), and both feed it a GPU timer so it can tell GPU-bound frames from CPU-bound ones.
 
 - **No frame cap.** One render per `requestAnimationFrame`, and physics runs at a fixed 120 Hz with interpolation (`SIM` in `config.ts`). 120, 144 and 240 Hz panels run at their native rate.
 - **Adaptive quality** (`ADAPTIVE` and `adaptivePreset` in `config.ts`, driven by `RenderPipeline`). The refresh rate is estimated from the shortest recent 30-frame average. If the smoothed frame time stays over budget for 2.5 s, quality drops one level:
@@ -64,9 +66,10 @@ Returning players download only the assets that changed: asset URLs carry a cont
 
 1. **Bundles:** `npm run build && npm run analyze`. This prints initial JS per route and fails if Three.js reaches an initial bundle.
 2. **Production server:** `npm run build && npx next start -p 3306`, then open `/play/iron-horizon`.
-3. **In game:** press F3. The `render` line shows fps, frame time against the budget and the estimated refresh rate, the adaptive level, the pixel ratio, compiled programs, GPU textures and uploads. `draw calls` covers every pass of a frame.
-4. **Hitches:** from the DevTools console, before deploying:
+3. **Match start:** add `?profile` to the play URL. The console prints how long each boot step took (`boot:map`, `boot:pipeline`, …) and each map-build stage (`map:dressing`, `map:foliage+signs`, …). The same steps appear as named measures in the DevTools Performance panel. On Dustfall in a dev build the map takes about 450 ms, about half of it set dressing (the distant town alone is about 100 ms).
+4. **In game:** press F3. The `render` line shows fps, frame time against the budget and the estimated refresh rate, the adaptive level, the pixel ratio, compiled programs, GPU textures and uploads. `draw calls` covers every pass of a frame.
+5. **Hitches:** from the DevTools console, before deploying:
    `new PerformanceObserver(l => l.getEntries().forEach(e => console.log(e.duration|0))).observe({type: 'long-animation-frame'})`
    Engine construction during the first 3 s still shows about 650 ms (map build and procedural textures in `world/`). After that there should be nothing.
-5. **Network:** DevTools Network, filtered to `/assets/v/`. Check the transfer total and confirm a reload serves everything from cache.
-6. **Headers:** `curl -sI http://localhost:3306/ | grep -iE 'content-security|permissions|strict'`.
+6. **Network:** DevTools Network, filtered to `/assets/v/`. Check the transfer total and confirm a reload serves everything from cache.
+7. **Headers:** `curl -sI http://localhost:3306/ | grep -iE 'content-security|permissions|strict'`.

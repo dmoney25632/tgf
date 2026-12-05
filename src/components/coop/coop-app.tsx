@@ -18,7 +18,7 @@ import {
 } from "@/game/net/transport";
 import { CoopGame, type CoopLaunch, type CoopLoadout } from "./coop-game";
 import { LobbyView, type LobbyPrimary } from "@/components/game/lobby-view";
-import type { PlayMode } from "@/components/game/mode-picker";
+import type { PlayMode } from "@/components/game/mode-summary";
 import { defaultCharacter } from "@/game/character";
 import { WORLD_CHANNEL, WORLD_COUNTDOWN_MS, WORLD_SCAN_MS, listingMeta, pickWorldRoom, readListings } from "@/game/net/world";
 

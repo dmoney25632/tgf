@@ -30,7 +30,8 @@ import { THREE, writePNG, downsample } from "./lib.mjs";
 import { loadAvatar, buildAtlas, headMasks, rasterUV, triComponents, eyeTris, clearStraps, PARTS } from "./avatar.mjs";
 import { render } from "./render.mjs";
 
-const NM = "/Users/dayton/dev/tgf/node_modules";
+// Repo node_modules, resolved from this file (works from any checkout).
+const NM = new URL("../../node_modules", import.meta.url).pathname;
 const { GLTFExporter } = await import(NM + "/three/examples/jsm/exporters/GLTFExporter.js");
 const { MeshoptSimplifier } = await import(NM + "/three/examples/jsm/libs/meshopt_simplifier.module.js");
 globalThis.FileReader = class {

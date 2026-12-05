@@ -1,201 +1,114 @@
-# TGF
+# TGF · Iron Horizon
 
-A platform for original browser-based first-person games. The first title is **Iron Horizon**, a grounded modern military FPS (original names, maps and weapons throughout).
+**A modern military first-person shooter that runs in your browser.** No install, no launcher: open a link, pick an operator, and you're holding the line against waves of enemies, alone or with your squad.
 
-## Stack
+Iron Horizon is the first game on **TGF**, a platform for browser-native FPS games built on Next.js and Three.js.
 
-- **Site:** Next.js 16 (App Router, Cache Components) + TypeScript + Tailwind v4 + shadcn/ui
-- **Auth / DB:** Supabase (email/password + GitHub OAuth, Postgres with RLS)
-- **Game:** Three.js, lazily loaded on `/play/[gameId]` so it never ships with the rest of the site
+```
+ ┌──────────────────────────────────────────────────────────────┐
+ │  SURVIVAL   ·  hold the compound against escalating waves     │
+ │  MISSIONS   ·  five story operations, including a stealth op  │
+ │  CO-OP      ·  party up with friends over Supabase Realtime   │
+ │  RANGE      ·  pop-up targets and steel plates out to 70 m    │
+ └──────────────────────────────────────────────────────────────┘
+```
 
-## Getting started
+---
+
+## What's in it
+
+| | |
+| --- | --- |
+| **8 maps** | A walled desert outpost, an oil refinery, a gravel works, a shelled hillside village, a five-storey favela, a bridge over a gorge, a misty night depot and a training yard |
+| **5 missions** | A campaign against the Ashen Front, including a night-time stealth op |
+| **28 weapons** | Rifles, SMGs, LMGs, shotguns, snipers, sidearms, melee and three grenade types, each with its own recoil, sound and viewmodel |
+| **4 operators** | Assault, Support, Recon and Heavy, each with its own perk and starting kit |
+| **Smart enemies** | Riflemen, Breachers, Juggernauts, Marksmen, Officers and The Warden mini-boss. They navigate, take cover, flinch and miss like people |
+| **Co-op** | Host-authoritative netcode with client prediction, interpolation and server-side hit checks |
+| **Every device** | Keyboard and mouse, gamepad, and phone touch controls. Quality presets that adapt to hold your display's refresh rate |
+| **Two renderers** | WebGL2 by default, and an opt-in **WebGPU** renderer with temporal anti-aliasing (TAA) and GTAO ambient occlusion |
+
+## Quick start
+
+You need **Node 22+** (see `.nvmrc`).
 
 ```bash
 npm install
-cp .env.example .env.local   # then fill in your Supabase URL + publishable key
 npm run dev
 ```
 
-Without Supabase keys the app runs in **offline dev mode**: auth is skipped, you're a local guest, and the lobby and game are still reachable. That makes it easy to work on the game alone.
+Open <http://localhost:3000>, go to **Play**, and deploy.
 
-### Checks
+That's all. Without Supabase keys the app runs in **offline mode**: you're a local guest and solo play works fully. You only need Supabase for accounts, the leaderboard and online co-op ([docs/SETUP.md](docs/SETUP.md)).
 
-```bash
-npm run lint        # ESLint
-npm run typecheck   # tsc --noEmit
-npm test            # headless smoke tests (tests/*.test.ts, Node's built-in runner)
-npm run build       # production build
+**Try the WebGPU renderer:** add `?renderer=webgpu` to the play URL. The browser remembers the choice; `?renderer=webgl` switches back. Press **F3** in a match for the debug overlay (fps, GPU time, draw calls, renderer).
+
+## How it fits together
+
+```
+ Browser
+ ├─ Next.js site (src/app, src/components)       landing · auth · lobby · leaderboard
+ │     │  lazy import on "Deploy"
+ │     ▼
+ └─ Game engine (src/game)  ── framework-free TypeScript + Three.js
+       Engine loop: input → 120 Hz physics → weapons → AI / game mode → effects → HUD → render
+       ├─ render/    WebGL2 pipeline  |  webgpu/ WebGPU + TSL pipeline   (same Pipeline interface)
+       ├─ world/     maps, set dressing, building kits, baked lighting, doors
+       ├─ ai/        soldiers, navigation, mocap animation
+       ├─ weapons/   ballistics, recoil, viewmodels
+       ├─ survival/  missions/  net/   game modes and co-op
+       └─ audio/     every sound is synthesized: no audio files
+
+ Supabase (optional): auth · Postgres with row-level security · Realtime channels for co-op
 ```
 
-### Performance and assets
+Two rules keep it clean:
 
-```bash
-npm run analyze          # after a build: initial JS per route, fails if three.js leaks into one
-npm run assets:optimize  # macOS: re-encode new JPEGs + write 512px Low variants (idempotent)
-npm run assets:ktx2      # KTX2 textures + meshopt geometry; needs gltfpack and KTX-Software (toktx),
-                         # which are not installed by this repo. Dry run unless given -- --write
-```
+1. **Code flows one way.** `src/app` and `src/components` may import `src/game`, never the other way round.
+2. **Three.js never ships with the website.** The engine is a lazy chunk that only `/play` loads. `npm run analyze` fails the build check if that ever breaks.
 
-Budgets, caching and security headers, adaptive quality, and how to profile are covered in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+Full tour: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-The tests run the game's pure TypeScript modules (wave rules, vitals, economy, navigation on Dustfall Outpost) directly in Node, with no browser or WebGL needed.
-
-### Supabase setup
-
-Without these steps the site still runs in **guest mode** (solo play only). Accounts unlock co-op and saved stats.
-
-**1. Create the project (free tier is fine)**
-
-- supabase.com → New project. Save the database password somewhere safe (a password manager).
-- **Project Settings → API**: copy the Project URL and the **publishable** key (`sb_publishable_…`; the legacy `anon` key also works) into `.env.local`:
-  - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or `NEXT_PUBLIC_SUPABASE_ANON_KEY`), `NEXT_PUBLIC_SITE_URL=http://localhost:3000`.
-- **Connect** button → connection strings: put the **transaction pooler** URI (port 6543) in `DATABASE_URL` and the **session pooler** (port 5432) or direct URI in `DIRECT_URL`. These are for the CLI only.
-- Never put the `service_role` / secret key in this app or in any `NEXT_PUBLIC_` variable. Nothing here needs it.
-
-**2. Run the migrations** (in order: `init`, `auth_profiles_rls`, `realtime_coop_channels`)
-
-- With the CLI: `npx supabase login`, `npx supabase link --project-ref <your-ref>`, then `npx supabase db push`. Or skip linking with `npx supabase db push --db-url "$DIRECT_URL"`.
-- Or without the CLI: paste each file in `supabase/migrations/` into **SQL Editor** and run them oldest first.
-- Check: **Database → Tables** shows `profiles`, `player_stats`, `matches`, `loadouts`, each with RLS enabled, and **Advisors → Security** has no errors.
-
-**3. Turn on email confirmation**
-
-- **Authentication → Sign In / Providers → Email**: Email enabled, **Confirm email** ON, minimum password length 8.
-
-**4. URLs** (**Authentication → URL Configuration**)
-
-- **Site URL**: your production domain, e.g. `https://your-app.vercel.app` (use `http://localhost:3000` until you deploy).
-- **Redirect URLs**: `http://localhost:3000/**` and `https://your-app.vercel.app/**` (add `https://*-<your-team>.vercel.app/**` for preview deploys).
-
-**5. Email templates** (**Authentication → Emails → Templates**)
-
-The SSR confirm route (`/auth/confirm`) verifies a `token_hash`, so the links must use `{{ .TokenHash }}` instead of the default `{{ .ConfirmationURL }}`. Ready-made bodies are in `supabase/templates/`:
-
-| Template | Link |
-| --- | --- |
-| Confirm signup | `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email&next=/dashboard` |
-| Reset password | `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=recovery&next=/reset-password` |
-| Change email address | `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email_change` |
-
-`{{ .SiteURL }}` is the Site URL from step 4, so email links always open on that domain. To test sign-up locally, set Site URL to `http://localhost:3000` temporarily.
-
-**6. SMTP (recommended before real players)**
-
-The built-in email sender on the free tier is for testing only: it sends just a few emails per hour, and sometimes only to your team's addresses. Sign-ups past that fail with "Too many attempts". For real use, add a custom SMTP provider under **Authentication → Emails → SMTP Settings** (Resend, Postmark, Amazon SES, and others have free tiers), then raise the email rate limit under **Authentication → Rate Limits**.
-
-**7. Realtime for co-op**
-
-The `realtime_coop_channels` migration adds RLS policies on `realtime.messages`: any **signed-in** user may send and receive **Broadcast** and **Presence** on private channels whose topic starts with `coop:` (e.g. `coop:K7QX2`). Anonymous users and other topics are denied. Clients must join with `supabase.channel("coop:" + code, { config: { private: true } })`, using the browser client from `src/lib/supabase/client.ts`. Then, under **Realtime → Settings**, turn **off** "Allow public access" so that only private (authorized) channels work.
-
-**8. Vercel** (**Project → Settings → Environment Variables**)
-
-| Variable | Value | Environments |
-| --- | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Project URL | Production, Preview, Development |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or `_ANON_KEY`) | publishable key | Production, Preview, Development |
-| `NEXT_PUBLIC_SITE_URL` | `https://your-app.vercel.app` | Production (leave unset for Preview, which then uses the request origin) |
-| `NEXT_PUBLIC_AUTH_OAUTH_PROVIDERS` | optional, e.g. `github` | as needed |
-
-Do **not** add `DATABASE_URL` / `DIRECT_URL` to Vercel: the app never connects to Postgres directly. Redeploy after changing variables, since `NEXT_PUBLIC_` values are baked in at build time.
-
-**Optional: OAuth.** Enable a provider under **Authentication → Sign In / Providers** (callback URL shown there), then list it in `NEXT_PUBLIC_AUTH_OAUTH_PROVIDERS`. Only `github`, `google` and `discord` are accepted. OAuth users get a generated `Op-xxxxxxxx` callsign that they can change on `/account`.
-
-**What the schema guarantees**
-
-- `profiles` (id → `auth.users`, unique case-insensitive callsign `^[A-Za-z0-9_-]{3,16}$`, created_at) is created by a `SECURITY DEFINER` trigger on sign-up. Users can read only their own row and update only `callsign`.
-- `matches` and `player_stats` can be read only by their owner, and are written only through `record_match()`, which takes the user id from the JWT. It has a 10-second flood guard.
-- `leaderboard` view is public (anon and authenticated) and exposes only callsign, game and aggregate totals: no user ids or emails.
-- RLS is on for every table. The app uses only the publishable key.
-
-**Auth routes:** `/signup` → email → `/auth/confirm` → lobby (`/dashboard` in the email template redirects there); `/login`; `/forgot-password` → email → `/auth/confirm` → `/reset-password`; `/check-email` (resend confirmation); `/account` (callsign, stats, change password); `POST /auth/signout`; `/auth/callback` (OAuth).
-
-## Iron Horizon modes
-
-- **Survival** (Dustfall Outpost): wave-based co-op defense with two AI squadmates. Each wave is followed by an intermission where the armories (buy stations) and ammo crates come online. You win by clearing the target wave (10, 15, 20) or play endless; the match is lost if the whole team is down at once.
-  - Waves 1–3: Riflemen.
-  - Waves 4–6: adds Breachers (shotgun rushers) and Juggernauts (armored).
-  - Waves 7–9: adds Marksmen (snipers on the corner perches, laser telegraph before firing).
-  - Wave 10+: The Warden mini-boss every 5 waves, plus elites (red armbands and helmet stripe): about 25–55% of riflemen, Breachers and Juggernauts, with 1.6× health, more damage and accuracy, and a bigger bounty.
-- **Firing Range** (Kestrel Yard): pop-up targets and steel plates for tuning your aim.
-
-The lobby picks the operator (Assault / Support / Recon / Heavy), primary and secondary, difficulty, wave target, squad size and start wave.
-
-## Architecture
-
-The site is a thin Next.js shell around a framework-free game engine. Code only flows one way: `src/app` and `src/components` may import `src/game`, never the reverse, and nothing outside `/play` imports Three.js.
-
-| Module | Path | What lives there |
-| --- | --- | --- |
-| App shell | `src/app/`, `src/components/`, `src/lib/` | Routes, auth, lobby UI and overlays. `play/[gameId]` is the only route that loads game code. |
-| Game engine | `src/game/core/` | `Engine.ts` (the loop: input → look → 120 Hz physics → camera → weapons → mode → fx → HUD → render), `GameMode` (interface each mode implements), `RangeMode`, input. |
-| Render | `src/game/render/` | `RenderPipeline` (quality presets, shadows, bloom, AO, grading, AA), materials, sky/atmosphere, GPU warm-up. |
-| World and maps | `src/game/world/` | `MapLoader` builds a `MapDef` into meshes + collision; `maps/` holds map data and `registry.ts`; `dressing/` adds terrain, foliage and props per map; `architecture/` holds reusable building kits. |
-| Survival | `src/game/survival/` | `SurvivalGameMode`, waves, spawner, shop, loadouts. All tuning (enemies, waves, economy, difficulty, operators, perks) is in `config.ts`. |
-| Net | `src/game/net/` | Co-op: transport interface with a Supabase Realtime and a same-browser loopback implementation, protocol/codec, interpolation, host-side hit validation. |
-| Audio | `src/game/audio/` | Procedural Web Audio effects and voices (no audio files). |
-| Weapons, AI, player | `src/game/weapons/`, `src/game/ai/`, `src/game/player/` | Weapon stats + viewmodels, AI soldiers and navigation, the movement controller. |
-| HUD and settings | `src/game/ui/` | DOM HUDs drawn by the engine, settings model + persistence, load progress tracking. |
+## Project map
 
 ```
 src/
-  app/
-    page.tsx                 landing
-    (auth)/                  login, signup, password reset, check-email + server actions
-    auth/                    Supabase confirm, OAuth callback, sign-out route handlers
-    play/[gameId]/           lobby + game host (protected), saveMatch and lobby-data server actions
-    leaderboard/ account/    public board, profile and stats
-    credits/                 asset attributions
-    coop/dev/                dev-only split-screen co-op harness (404 in production)
-  proxy.ts                   session refresh + auth redirects (Next 16's "middleware")
-  components/
-    game/                    lobby, loading screen, pause/shop/summary overlays, game host, game-shell (error boundary, WebGL context-loss prompt)
-    coop/                    party room and co-op match host
-    auth/ ui/                forms and shadcn primitives
-  lib/
-    games.ts                 games served under /play
-    auth.ts                  getCurrentUser / requireUser (offline guest, unreachable Supabase)
-    supabase/                server, proxy and browser clients, validation, config
-  game/                      the engine (see the table above)
-supabase/migrations/         schema, RLS, record_match(), leaderboard view
-tests/                       headless tests of the pure game modules + auth rules (Node test runner)
+  app/            Next.js routes: landing, auth, /play/[gameId], leaderboard, account, credits
+  components/     React UI: lobby, loading screen, overlays, co-op room, shadcn primitives
+  lib/            auth helpers, Supabase clients, game catalog
+  game/           the engine (see docs/ARCHITECTURE.md for every folder)
+tests/            46 Node test files covering game rules, maps, AI, netcode and input (no browser needed)
+supabase/         database migrations and email templates
+scripts/          build tools: bundle report, texture encoding, soldier and arm pipelines
+art/              Blender Python scripts that generate the weapon models
+public/assets/    models, textures, HDRIs, KTX2 and Basis files (licenses in public/assets/CREDITS.md)
+docs/             everything below
 ```
 
-Retired routes (`/dashboard`, `/coop`, `/missions`) are redirects in `next.config.ts`. The Missions game mode still exists in `src/game/missions/` (engine-supported, tested) but has no screen in the lobby.
+## Commands
 
-### Loading
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Dev server on :3000 |
+| `npm test` | Runs every `tests/*.test.ts` in Node (≈45 s) |
+| `npm run typecheck` · `npm run lint` | TypeScript and ESLint |
+| `npm run build` then `npm run analyze` | Production build, then the JS size of each route. Fails if Three.js leaks into a page bundle |
+| `npm run assets:optimize` | Re-encodes new JPEGs and writes 512 px variants for the Low preset (macOS) |
+| `npm run assets:ktx2 -- --write` | GPU-compressed KTX2 textures and meshopt geometry |
+| `npm run art:build` | Rebuilds the weapon models from Blender scripts ([art/README.md](art/README.md)) |
 
-The play route ships the lobby only. The engine and Three.js are dynamic imports: the lobby warms them in idle time (`components/game/prefetch-engine.ts`), and `GameView` imports them on Deploy. The loading screen's bar follows real asset loads through `game/ui/LoadProgress.ts`. Game assets are requested from `/assets/v/<hash>/…` and cached as immutable (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)); `npm run analyze` fails the check if Three.js ever reaches an initial route bundle.
+## Docs
 
-### Adding a map
+| Doc | Read it when you want to… |
+| --- | --- |
+| [GAME.md](docs/GAME.md) | Know the modes, maps, missions, weapons, enemies and controls |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Find your way around the code and understand how a frame is made |
+| [RENDERING.md](docs/RENDERING.md) | Work on graphics: the WebGL and WebGPU pipelines, and what's left to port |
+| [PERFORMANCE.md](docs/PERFORMANCE.md) | Keep it fast: budgets, adaptive quality, asset delivery, how to profile |
+| [SETUP.md](docs/SETUP.md) | Connect Supabase (accounts, co-op, leaderboard) and deploy to Vercel |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Add a map, weapon or mode, and get a change merged |
+| [ASSET_SOURCES.md](docs/ASSET_SOURCES.md) | Check asset licenses and sourcing rules |
 
-1. Create `src/game/world/maps/<name>.ts` exporting a `MapDef` (boxes, spawns, and a `survival` layout with enemy spawns, sniper perches, buy stations and ammo crates if it is a Survival map).
-2. Optional: a set-dressing in `src/game/world/dressing/<name>.ts`, registered in `dressing/index.ts` and referenced by `MapDef.dressing`.
-3. Register it in `src/game/world/maps/registry.ts` (id, name, lobby blurb). Survival maps then show up in the lobby automatically; add it to `COOP_MAPS` in `src/game/net/ids.ts` for parties.
-4. Add a test like `tests/brennhollow.test.ts` (spawns reachable on the nav grid, no stuck props).
+## Credits
 
-### Adding a weapon
-
-1. Add an entry to `WEAPONS` in `src/game/weapons/weapons.ts` (stats, slot, shop `price`, viewmodel `model` kind). Append it at the end: co-op sends weapons by index.
-2. If it needs a new look, add a builder to `GUN_BUILDERS` in `src/game/weapons/viewmodel/guns.ts`.
-3. It appears in the lobby and the armory by slot. Give it to an operator in `src/game/survival/config.ts` if it should be a default.
-
-### Adding a game mode
-
-Implement `GameMode` (`src/game/core/GameMode.ts`), construct it in `Engine.ts` for its mode id, and add the option to the lobby (`components/game/lobby.tsx`).
-
-## Controls
-
-WASD move · Shift sprint · C crouch (toggle) / Ctrl (hold) · C while sprinting slides · Space jump · LMB fire · RMB aim · R reload · V knife · G frag · 1-2/Q/wheel swap · F interact / revive / armory · N ready up · Tab scoreboard · F3 debug · Esc pause
-
-## Roadmap
-
-1. ✅ Next.js + Supabase auth, protected lobby
-2. ✅ Game selection UI
-3. ✅ FPS movement and feel pass
-4. ✅ Hitscan shooting, recoil, ADS, 7 weapons + knife + grenades
-5. ✅ Maps: Kestrel Yard (range), Dustfall Outpost (survival)
-6. ✅ AI soldiers with navigation, cover, flinch and imperfect aim
-7. ✅ Survival mode: waves, shop, operators, perks, squadmates, revives, end summary, stats via `record_match()`
-8. ⬜ Team Deathmatch vs bots
-9. ⬜ Touch controls
-10. ⬜ Multiplayer networking (real co-op)
+Textures, models and HDRIs come from Poly Haven, ambientCG, Quaternius, Microsoft Rocketbox and individual Sketchfab artists, under CC0, CC BY and MIT. Several weapon models are original Blender work (`art/`). Full attributions: [public/assets/CREDITS.md](public/assets/CREDITS.md) and the in-game `/credits` page.

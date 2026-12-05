@@ -19,6 +19,9 @@ import type { MissionConfig } from "../missions/types";
 import { EffectsPool } from "../effects/EffectsPool";
 import { CameraShake } from "../effects/CameraShake";
 import { RenderPipeline } from "../render/RenderPipeline";
+import type { Pipeline } from "../render/Pipeline";
+import { bootProfiler } from "./bootProfile";
+import type { WebGpuModule } from "../render/rendererChoice";
 import { HUD, type HitKind, type HudFrame } from "../ui/HUD";
 import { sanitizeSettings, saveSettings, type GameSettings } from "../ui/Settings";
 import { mapPrefs } from "../ui/Minimap";
@@ -46,6 +49,8 @@ export type EngineOptions = {
   loadout?: WeaponId[];
   callsign?: string;
   settings?: Partial<GameSettings>;
+  /** WebGPU pipeline module (from loadWebGpuPipeline); absent or null = WebGL. */
+  webgpu?: WebGpuModule | null;
   /** Engaged (pointer lock or gamepad session) changes: React shows/hides the pause menu. */
   onLockChange?: (locked: boolean) => void;
   /** The browser refused pointer lock (React shows "click to resume"). */
@@ -71,7 +76,7 @@ const GRENADE_FUSE = GRENADE.fuse;
 export class GameEngine {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(CAMERA.fov, 1, CAMERA.near, CAMERA.far);
-  private readonly pipeline: RenderPipeline;
+  private readonly pipeline: Pipeline;
   private readonly input: Input;
   private readonly map: LoadedMap;
   private readonly player: PlayerController;
@@ -136,6 +141,7 @@ export class GameEngine {
   private resolutionVersion = -1;
 
   constructor(private readonly container: HTMLElement, private readonly opts: EngineOptions = {}) {
+    const boot = bootProfiler();
     this.callsign = opts.callsign ?? "Recruit";
     this.settings = sanitizeSettings(opts.settings);
     mapPrefs.rotate = this.settings.minimapRotate;
@@ -146,16 +152,26 @@ export class GameEngine {
     setSoldierQuality(this.settings.quality);
     const picked = opts.map ?? getMap(opts.mission ? getMission(opts.mission.missionId)?.mapId : opts.mapId);
     const mapDef = picked && (!survival || picked.survival) ? picked : survival ? DUSTFALL_OUTPOST : KESTREL_YARD;
+    boot.step("setup");
     this.map = loadMap(this.scene, mapDef, preset);
+    boot.step("map");
     this.viewmodel = new WeaponViewmodel(null);
+    boot.step("viewmodel");
     this.viewmodel.setSun(this.map.sun ?? null);
     // Canvas MSAA only when the starting preset draws without post (a later switch to Low
     // keeps a non-multisampled canvas until the next match).
-    this.pipeline = new RenderPipeline(container, this.scene, this.camera, this.viewmodel.scene, this.viewmodel.camera, this.map.sun, !preset.postProcessing);
-    this.viewmodel.scene.environment = this.pipeline.envMap;
-    // Exact compressed-texture format support for KTX2 loads (else a probe context is used).
-    setAssetRenderer(this.pipeline.renderer);
+    if (opts.webgpu) {
+      // WebGPU (opt-in spike): sets the scenes' environment itself once its device is up.
+      this.pipeline = new opts.webgpu.WebGpuPipeline(container, this.scene, this.camera, this.viewmodel.scene, this.viewmodel.camera, this.map.sun);
+    } else {
+      const gl = new RenderPipeline(container, this.scene, this.camera, this.viewmodel.scene, this.viewmodel.camera, this.map.sun, !preset.postProcessing);
+      this.viewmodel.scene.environment = gl.envMap;
+      // Exact compressed-texture format support for KTX2 loads (else a probe context is used).
+      setAssetRenderer(gl.renderer);
+      this.pipeline = gl;
+    }
 
+    boot.step("pipeline");
     this.input = new Input(this.pipeline.canvas);
     this.input.configure(this.settings);
     this.input.requestLock = () => this.lock();
@@ -169,6 +185,7 @@ export class GameEngine {
     // [mobile] Touch controls, rotate/fullscreen, context-loss overlay (inert on desktop).
     this.mobile = new MobileLayer(container, this.input, this.pipeline.canvas, { settings: () => this.settings, ads: () => this.weapons?.adsAmount ?? 0, assist: () => this.aimAssist.slow });
     this.effects = new EffectsPool(this.scene, preset.maxDecals, preset.maxParticles);
+    boot.step("input+effects");
     this.effects.onShellLand = (at, kind, speed) => this.sfx.shellDrop(at, kind, speed);
     // Sparks off metal light nearby surfaces (explosions already use the pooled flash lights).
     this.effects.setImpactLightHook((at, c, intensity, duration, radius) => {
@@ -273,9 +290,12 @@ export class GameEngine {
 
     document.addEventListener("pointerlockerror", this.onLockError);
     window.addEventListener("beforeunload", this.onBeforeUnload);
+    boot.step("weapons+mode");
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     this.resize();
+    boot.step("resize");
+    boot.done();
   }
 
   // ---------------------------------------------------------------------------
@@ -782,9 +802,9 @@ export class GameEngine {
       const r = info.render;
       const gpu = pl.gpuMs;
       d.fps = `${this.fps}  (${this.frameMs.toFixed(2)} ms cpu${gpu > 0 ? `, ${gpu.toFixed(2)} ms gpu` : ""})`;
-      d.quality = this.settings.quality;
+      d.quality = `${this.settings.quality}  (${pl.backend})`;
       d["draw calls"] = `${r.calls}  tris ${(r.triangles / 1000).toFixed(0)}k  pts ${r.points}  lines ${r.lines}`;
-      const buf = pl.renderer.getDrawingBufferSize(this.bufSize);
+      const buf = pl.getDrawingBufferSize(this.bufSize);
       d.resolution = `${buf.x}x${buf.y}  scale ${(pl.resolutionScale * 100).toFixed(0)}%  dpr ${pl.pixelRatio.toFixed(2)}`;
       d["gpu memory"] = `geo ${info.memory.geometries}  tex ${info.memory.textures}  programs ${info.programs?.length ?? 0}`;
       d.position = `${p.position.x.toFixed(2)} ${p.position.y.toFixed(2)} ${p.position.z.toFixed(2)}`;
@@ -824,7 +844,7 @@ export class GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.viewmodel.setAspect(w / h);
-    this.effects.setViewportHeight(h * this.pipeline.renderer.getPixelRatio());
+    this.effects.setViewportHeight(h * this.pipeline.pixelRatio);
   }
 
   private onLockError = () => (this.opts.onLockError ? this.opts.onLockError() : this.opts.onLockChange?.(false));

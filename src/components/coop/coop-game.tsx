@@ -77,13 +77,19 @@ export function CoopGame({
   useEffect(() => {
     let cancelled = false;
     let engine: GameEngine | null = null;
-    Promise.all([import("@/game/core/Engine"), import("@/game/net/CoopSurvivalNet"), import("@/game/net/ids")])
-      .then(([{ GameEngine }, { CoopSurvivalNet }, { coopRoomMap, coopMission }]) => {
+    Promise.all([
+      import("@/game/core/Engine"),
+      import("@/game/net/CoopSurvivalNet"),
+      import("@/game/net/ids"),
+      import("@/game/render/rendererChoice").then((m) => m.loadWebGpuPipeline()),
+    ])
+      .then(([{ GameEngine }, { CoopSurvivalNet }, { coopRoomMap, coopMission }, webgpu]) => {
         if (cancelled || !hostRef.current) return;
         const net: CoopSurvivalNet = new CoopSurvivalNet({ transport, matchId: launch.matchId, hostId: launch.hostId, roster: launch.roster, settings: launch.settings });
         const s = launch.settings;
         const m = coopMission(s.missionId);
         engine = new GameEngine(hostRef.current, {
+          webgpu,
           callsign,
           settings: loadSettings(mobileDefaultQuality() ?? detectQuality()),
           mode: m ? "mission" : "survival",

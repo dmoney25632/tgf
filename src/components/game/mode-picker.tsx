@@ -9,6 +9,9 @@ import { ALL_MISSIONS, getMission } from "@/game/missions/campaign";
 import { OPERATIONS } from "@/game/missions/operations";
 import { COOP_MAPS, coopMission } from "@/game/net/ids";
 import { uiSound } from "./ui-sound";
+import { describeMode, type ModeContext, type PlayMode } from "./mode-summary";
+
+export { describeMode, type ModeContext, type PlayMode };
 import { MapOverview, MapPicker, type MapChoice } from "./map-picker";
 
 const choice = (id: string): MapChoice | null => {
@@ -16,36 +19,8 @@ const choice = (id: string): MapChoice | null => {
   return e ? { id: e.id, name: e.name, blurb: e.blurb, def: e.def } : null;
 };
 
-/** What the lobby's Play button starts. */
-export type PlayMode =
-  | { kind: "survival"; map: string; difficulty: DifficultyId; waveTarget: WaveTarget; squad: number }
-  | { kind: "mission"; missionId: string; difficulty: DifficultyId; squad: number }
-  | { kind: "world" }
-  | { kind: "range" };
-
-/** Solo can play everything; a party plays Survival or a co-op mission together. */
-export type ModeContext = "solo" | "party";
-
 /** Standalone operations first, then the campaign. */
 const MISSIONS = [...OPERATIONS, ...ALL_MISSIONS.filter((m) => !OPERATIONS.includes(m))];
-
-const mapName = (id: string) => SURVIVAL_MAPS.find((m) => m.id === id)?.name ?? COOP_MAPS.find((m) => m.id === id)?.name ?? id;
-
-/** Short label for the mode card: "Survival", "Morro Azul · Veteran · 10 waves". */
-export function describeMode(m: PlayMode): { title: string; detail: string } {
-  switch (m.kind) {
-    case "survival":
-      return { title: "Survival", detail: `${mapName(m.map)} · ${DIFFICULTY[m.difficulty].name} · ${m.waveTarget === 0 ? "Endless" : `${m.waveTarget} waves`}` };
-    case "mission": {
-      const def = getMission(m.missionId);
-      return { title: def?.title ?? "Mission", detail: `Mission · ${DIFFICULTY[m.difficulty].name}${def ? ` · ${def.location}` : ""}` };
-    }
-    case "world":
-      return { title: "Main World", detail: "Public survival squad · players online" };
-    case "range":
-      return { title: "Firing Range", detail: "Practice · targets out to 70 m" };
-  }
-}
 
 const TABS = [
   { kind: "survival", label: "Survival", blurb: "Hold out against waves.", icon: Shield },

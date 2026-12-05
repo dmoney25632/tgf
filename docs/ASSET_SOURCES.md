@@ -2,7 +2,7 @@
 
 Research date: 2026-11-19. This is a practical guide, not legal advice. Re-check a source's license page on the day you download from it, and record the URL, author, license and date in `public/assets/CREDITS.md`.
 
-**Where we are now:** the repo already ships Poly Haven and ambientCG CC0 textures, a Poly Haven HDRI and Poly Haven glTF models, plus the CC BY 3.0 Lee Perry-Smith head scan (credited in `CREDITS.md` and on `/credits`). The current footprint is about 38 MB of textures, 42 MB of models and 4.4 MB of HDRI, all as JPG/PNG inside plain glTF, with no GPU texture compression and no geometry compression.
+**Where we are now:** the repo ships Poly Haven and ambientCG CC0 textures, Poly Haven HDRIs and glTF models, Microsoft Rocketbox soldiers and arms (MIT), Quaternius animations (CC0), CC BY gun models from individual Sketchfab artists, original Blender-built weapons (`art/`), and the CC BY 3.0 Lee Perry-Smith head scan. Everything that needs credit is in `public/assets/CREDITS.md` and on `/credits`. Models use meshopt geometry compression and textures ship as GPU-compressed KTX2 where the browser supports it (see `docs/PERFORMANCE.md`).
 
 **The one rule that matters for a web game:** every file we ship is publicly downloadable from DevTools or the CDN URL, in effectively raw form. Licenses that allow "use inside a game, but no redistribution of the raw asset" are risky for us even when they are fine for a packaged desktop game. Prefer CC0 first, CC BY second (with credit), and treat everything else as "do not ship" unless we get written permission.
 

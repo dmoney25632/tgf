@@ -21,6 +21,7 @@ import { MapLighting } from "./lighting/MapLighting";
 import { setActiveBlobs, releaseActiveBlobs, BlobShadows } from "../render/BlobShadows";
 import { installFlashLights, uninstallFlashLights } from "../render/FlashLights";
 import { DoorSystem, type MapDoor } from "./interaction/doors";
+import { bootProfiler } from "../core/bootProfile";
 
 /**
  * How a box is drawn (its collider is always the plain AABB):
@@ -176,6 +177,7 @@ function resolveAtmosphere(def: MapDef): AtmosphereDef {
  * afterwards and replace their procedural stand-ins.
  */
 export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset = QUALITY.medium): LoadedMap {
+  const prof = bootProfiler("map");
   const collision = new CollisionWorld();
   const disposables: { dispose(): void }[] = [];
   const meshes: THREE.Mesh[] = [];
@@ -205,6 +207,7 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
 
   // ---- Boxes ----------------------------------------------------------------
   // Every MeshBuilder used while building this map records its boxes as
+  prof.step("atmosphere+materials");
   // light-bake occluders (and subdivides big faces for per-vertex light).
   const bake = bakeDetail(quality);
   endBakeCapture();
@@ -241,6 +244,7 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
     if (b.noClimb || (b.tag && NO_CLIMB_TAGS.has(b.tag))) collision.setNoClimb(collision.boxes.length - 1);
   }
 
+  prof.step("boxes");
   // ---- Set dressing (terrain shape, foliage plan, extra decor) --------------
   const dressing = (def.dressing && DRESSINGS[def.dressing]) || defaultDressing;
   const plan = dressing({ def, builder, props, style: kit, quality, materials: wm, windTime: atmosphere.windTime, addLamp: (p, c, i, d) => { atmosphere.addLamp(p, c, i, d); } });
@@ -252,6 +256,7 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
     if (x.update) atmosphere.frameHooks.push((cam) => x.update!(cam));
   }
 
+  prof.step("dressing");
   const terrain = buildTerrain(plan.terrain, lib, quality);
   root.add(terrain.mesh);
   disposables.push(terrain);
@@ -262,6 +267,7 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
     for (const b of footprints) if (x > b.min.x - 0.35 && x < b.max.x + 0.35 && z > b.min.z - 0.35 && z < b.max.z + 0.35) return true;
     return false;
   };
+  prof.step("terrain");
   const foliage = new Foliage(plan.foliage, plan.terrain.height, blocked, lib, atmosphere.windTime, quality);
   root.add(foliage.group);
   disposables.push(foliage);
@@ -283,6 +289,7 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
   }
 
   // ---- Merge static geometry --------------------------------------------------
+  prof.step("foliage+signs");
   const groups = builder.build((m) => wm.get(m));
   endBakeCapture();
   let staticTris = 0;
@@ -330,6 +337,7 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
   props.start(root, groups);
   disposables.push(props);
 
+  prof.step("meshes+shadow-proxies");
   // ---- Lighting: bake, flash lights, blob shadows ----------------------------
   let lighting: MapLighting | null = null;
   if (bake && capture) {
@@ -385,11 +393,14 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
   };
   setQuality(quality);
 
+  prof.step("lighting");
   const sky = SkyOcclusion.fromRoofs(def.boxes.filter((b) => b.tag === "roof")).activate();
   sky.patchScene(root);
 
   // Bullets raycast these every shot: index the big merged ones spatially.
+  prof.step("sky-occlusion");
   for (const m of meshes) accelerateRaycast(m);
+  prof.step("raycast-accel");
 
   // Doors after the static world (their leaves move, so they stay out of the merged meshes).
   const doors = def.doors?.length ? new DoorSystem(collision, root, def.doors, meshes) : null;
@@ -414,6 +425,8 @@ export function loadMap(scene: THREE.Scene, def: MapDef, quality: QualityPreset 
       sky.patchScene(doors.root);
     });
   }
+  prof.step("doors");
+  prof.done();
 
   return {
     def,

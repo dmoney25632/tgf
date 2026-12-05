@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import type { GameEngine } from "@/game/core/Engine";
 import type { EngineEvent, MatchSummary } from "@/game/core/GameMode";
 import type { SurvivalGameMode } from "@/game/survival/SurvivalGameMode";
@@ -12,18 +13,29 @@ import { saveMatch } from "@/app/play/[gameId]/actions";
 import { matchReport } from "@/game/core/matchReport";
 import { resolveWeaponId } from "@/game/weapons/weapons";
 import { DEFAULT_CHOICE, Lobby, type LobbyChoice, type PartyActions } from "./lobby";
-import { CoopApp } from "@/components/coop/coop-app";
 import { makeRoomCode, normalizeRoomCode } from "@/game/net/transport";
 import { loadCharacter, type Character } from "@/game/character";
 import { OPERATORS } from "@/game/survival/config";
-import { ShopOverlay } from "./shop-overlay";
-import { MatchSummaryView } from "./match-summary";
 import { LoadingScreen } from "./loading-screen";
-import { PauseMenu } from "./pause-menu";
 import { useGamepadNav, useInputDevice } from "./gamepad";
 import { getMission } from "@/game/missions/campaign";
-import { MissionScreen } from "@/components/missions/mission-screen";
-import { MissionDebrief } from "@/components/missions/mission-debrief";
+
+// Screens the lobby doesn't show are split out of the /play bundle and fetched
+// on demand (co-op pulls in the realtime client). In-match overlays are
+// preloaded as soon as a match starts, so they open without a blank frame.
+const loadCoop = () => import("@/components/coop/coop-app").then((m) => m.CoopApp);
+const loadMissionScreen = () => import("@/components/missions/mission-screen").then((m) => m.MissionScreen);
+const loadMissionDebrief = () => import("@/components/missions/mission-debrief").then((m) => m.MissionDebrief);
+const loadShop = () => import("./shop-overlay").then((m) => m.ShopOverlay);
+const loadSummary = () => import("./match-summary").then((m) => m.MatchSummaryView);
+const loadPause = () => import("./pause-menu").then((m) => m.PauseMenu);
+const CoopApp = dynamic(loadCoop, { ssr: false });
+const MissionScreen = dynamic(loadMissionScreen, { ssr: false });
+const MissionDebrief = dynamic(loadMissionDebrief, { ssr: false });
+const ShopOverlay = dynamic(loadShop, { ssr: false });
+const MatchSummaryView = dynamic(loadSummary, { ssr: false });
+const PauseMenu = dynamic(loadPause, { ssr: false });
+const preloadMatchOverlays = () => void Promise.all([loadShop(), loadSummary(), loadPause(), loadMissionDebrief()]).catch(() => {});
 
 const LOBBY_KEY = "tgf.iron-horizon.lobby";
 
@@ -293,11 +305,16 @@ export function GameView({ callsign, choice, onAgain, onLobby, extras }: { calls
     };
     raf = requestAnimationFrame(tick);
 
-    Promise.all([import("@/game/core/Engine"), import("@/game/ui/LoadProgress")])
-      .then(([{ GameEngine }, { trackAssetLoading }]) => {
+    Promise.all([
+      import("@/game/core/Engine"),
+      import("@/game/ui/LoadProgress"),
+      import("@/game/render/rendererChoice").then((m) => m.loadWebGpuPipeline()),
+    ])
+      .then(([{ GameEngine }, { trackAssetLoading }, webgpu]) => {
         if (cancelled || !hostRef.current) return;
         tracker = trackAssetLoading();
         engine = new GameEngine(hostRef.current, {
+          webgpu,
           callsign,
           settings: initial,
           onSettingsChange: (next) => setSettings(next),
@@ -327,6 +344,7 @@ export function GameView({ callsign, choice, onAgain, onLobby, extras }: { calls
         });
         engineAt = performance.now();
         engine.start();
+        preloadMatchOverlays();
         engineRef.current = engine;
         setSettings(engine.settings ? { ...engine.settings } : initial);
         setMapName(engine.mapName);

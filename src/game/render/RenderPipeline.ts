@@ -6,7 +6,8 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { QualityPreset } from "../config";
 import { analyzeHdri, DEFAULT_GRADE, getAtmosphere, type GradeDef } from "./Atmosphere";
 import { loadHdri } from "../assets/AssetLoader";
-import { dynamicResolutionBudget, snapRefreshMs } from "./dynamicResolution";
+import { DynamicResolutionController } from "./dynamicResolution";
+import type { Pipeline } from "./Pipeline";
 
 // -----------------------------------------------------------------------------
 // Look
@@ -516,7 +517,8 @@ const ENV_CUBE_SIZE = 512;
  * preset's minResolutionScale and resolutionScale (GPU timer when the
  * browser has one, otherwise the frame interval).
  */
-export class RenderPipeline {
+export class RenderPipeline implements Pipeline {
+  readonly backend = "webgl" as const;
   readonly renderer: THREE.WebGLRenderer;
   private env: THREE.Texture;
   private hdriEnv: THREE.Texture | null = null;
@@ -566,17 +568,7 @@ export class RenderPipeline {
 
   // Dynamic resolution.
   private basePixelRatio = 1;
-  private scale = 1;
-  private windowTime = 0;
-  private windowSum = 0;
-  private windowFrames = 0;
-  private settle = 3;
-  private upHold = 0;
-  private upFails = 0;
-  private lastUpAt = -1;
-  private clock = 0;
-  /** Display refresh interval (ms), learned from the fastest sustained frame pacing. */
-  private refreshMs = 1000 / 60;
+  private readonly dyn = new DynamicResolutionController();
   /** Bumps whenever the drawing-buffer size changes (dynamic resolution). */
   resolutionVersion = 0;
   private readonly warmup: GpuWarmup;
@@ -666,11 +658,15 @@ export class RenderPipeline {
 
   /** Current dynamic-resolution scale (1 = preset resolution). */
   get resolutionScale() {
-    return this.scale;
+    return this.dyn.scale;
   }
 
   get pixelRatio() {
     return this.renderer.getPixelRatio();
+  }
+
+  getDrawingBufferSize(target: THREE.Vector2) {
+    return this.renderer.getDrawingBufferSize(target);
   }
 
   /** 0..1 aim-down-sights depth of field (High/Medium post path only; set per frame). */
@@ -723,12 +719,9 @@ export class RenderPipeline {
     this.quality = q;
     if (q.hdri) this.requestHdri();
 
-    this.scale = q.resolutionScale;
-    this.settle = 3;
-    this.upFails = 0;
-    this.upHold = 0;
+    this.dyn.reset(q);
     this.basePixelRatio = Math.min(window.devicePixelRatio, q.maxPixelRatio);
-    this.renderer.setPixelRatio(this.basePixelRatio * this.scale);
+    this.renderer.setPixelRatio(this.basePixelRatio * this.dyn.scale);
 
     if (shadowsChanged) {
       this.renderer.shadowMap.enabled = q.shadows;
@@ -946,7 +939,7 @@ export class RenderPipeline {
       this.fxaaMat.uniforms.resolution.value.set(1 / W, 1 / H);
       // Native resolution only needs a light touch (sharpening amplifies
       // shimmer); upscaled frames get more to win back the lost crispness.
-      this.fxaaMat.uniforms.sharpen.value = Math.min(0.22, POST.sharpen + POST.sharpenUpscale * Math.max(0, 1 - this.scale));
+      this.fxaaMat.uniforms.sharpen.value = Math.min(0.22, POST.sharpen + POST.sharpenUpscale * Math.max(0, 1 - this.dyn.scale));
     }
   }
 
@@ -1104,73 +1097,15 @@ export class RenderPipeline {
       } else this.pass(fm, null);
     }
     this.timer.end();
-    this.updateDynamicResolution(dt);
-  }
-
-  /**
-   * Steps the render scale down when real frames run over budget and back up
-   * cautiously. The frame interval is the ground truth (a GPU timer can read
-   * high when other GL work shares the GPU, so it never forces a drop); the
-   * timer only vetoes drops when the GPU clearly isn't the bottleneck and
-   * shortens the wait before probing upward. Failed probes back off longer.
-   */
-  private updateDynamicResolution(dt: number) {
-    const q = this.quality;
-    if (!q || q.minResolutionScale >= q.resolutionScale) return;
-    this.clock += dt;
-    if (this.settle > 0) {
-      this.settle -= dt;
-      return;
+    if (this.dyn.update(dt, this.timer.ms)) {
+      this.renderer.setPixelRatio(this.basePixelRatio * this.dyn.scale);
+      this.setSize(this.width, this.height);
     }
-    const ms = dt * 1000;
-    if (ms > 100) return; // hitch (compile, tab switch): ignore
-    this.windowSum += ms;
-    this.windowFrames++;
-    this.windowTime += dt;
-    if (this.upHold > 0) this.upHold -= dt;
-    if (this.windowTime < 0.5) return;
-    const avg = this.windowSum / this.windowFrames;
-    this.windowSum = this.windowFrames = this.windowTime = 0;
-    this.learnRefresh(avg);
-    const gpu = this.timer.ms;
-    const { target, floor } = dynamicResolutionBudget(q, this.refreshMs, avg);
-    let next = this.scale;
-    if (avg > target * 1.1 && this.scale > floor + 0.01) {
-      if (gpu > 0 && gpu < target * 0.55) return; // CPU-bound: fewer pixels won't help
-      // Pixel cost ~ scale²: aim straight for the budget, at most one big step.
-      next = Math.max(floor, this.scale * Math.max(0.85, Math.sqrt(target / avg)));
-      if (this.clock - this.lastUpAt < 2.5) {
-        this.upFails++;
-        this.upHold = Math.min(60, 4 * 2 ** this.upFails);
-      }
-    } else if (this.upHold <= 0 && this.scale < q.resolutionScale && avg < (this.scale < floor - 0.01 ? q.targetFrameMs * 0.85 : target * 1.03)) {
-      // Below the high-refresh floor only the 60 fps budget matters: climb back to it.
-      next = Math.min(q.resolutionScale, this.scale + 0.05);
-      this.lastUpAt = this.clock;
-      this.upHold = gpu > 0 && gpu < target * 0.7 ? 1 : 3;
-    }
-    next = Math.round(next * 20) / 20;
-    if (Math.abs(next - this.scale) < 0.01) return;
-    this.scale = next;
-    this.renderer.setPixelRatio(this.basePixelRatio * this.scale);
-    this.setSize(this.width, this.height);
-    this.settle = 0.3;
-  }
-
-  /**
-   * Learns the display's refresh rate from frame pacing: the fastest 0.5 s
-   * average seen (frames can't come faster than vsync), snapped to a common
-   * rate. Starts at 60 Hz, so a 120/144 Hz screen is found the first time the
-   * game runs at full speed.
-   */
-  private learnRefresh(avgMs: number) {
-    if (avgMs <= 0 || avgMs > this.refreshMs * 0.94) return;
-    this.refreshMs = snapRefreshMs(avgMs);
   }
 
   /** Learned display refresh interval (ms). */
   get displayRefreshMs() {
-    return this.refreshMs;
+    return this.dyn.displayRefreshMs;
   }
 
   dispose() {
