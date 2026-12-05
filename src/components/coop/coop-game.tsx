@@ -141,7 +141,7 @@ export function CoopGame({
   const names = launch.roster.map((r) => r.name).join(" · ");
 
   return (
-    <div className="fixed inset-0 bg-black">
+    <div data-covers-backdrop className="fixed inset-0 bg-black">
       <div ref={hostRef} className="absolute inset-0" />
       {shopOpen && mode && <ShopOverlay mode={mode} dev={dev} onResume={resumeFromShop} />}
       {summary &&

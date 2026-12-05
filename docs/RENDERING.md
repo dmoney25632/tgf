@@ -20,10 +20,13 @@ WebGL players never download the WebGPU code: `rendererChoice.ts` imports it onl
 world pass ── MRT: colour · normal · velocity · depth
    │
    ├─► GTAO (half res) ──► colour × AO
+   ├─► god rays (High: raymarched through the sun's shadow map) ──► + in-scattered sunlight
    │                          │
    │                          ▼
    │                        TRAA (jittered camera + reprojected history)
    │                          │
+                            ADS focus blur (periphery only, while aiming)
+                              │
 viewmodel pass (4× MSAA) ─────┤  composited over the world, never reprojected (no ghosting on the gun)
                               ▼
                             bloom ─► AgX ─► sRGB ─► per-map grade ─► vignette + film grain
@@ -37,12 +40,27 @@ WebGPU can't run GLSL. `webgpu/materials.ts` handles every material when a match
 
 | Status | What |
 | --- | --- |
-| ✅ Ported to TSL | Sky dome and clouds, terrain splat (gravel, ground and mud blend), roofed-interior **sky occlusion**, **baked light** (sky visibility and sun bounce) on every lit world material |
+| ✅ Ported to TSL | Sky dome and clouds, terrain splat (gravel, ground and mud blend), roofed-interior **sky occlusion**, **baked light** (sky visibility and sun bounce) on every lit world material, and **every combat effect**: sparks, debris, smoke, fire and fireball particles, tracers, bullet-hole decals, smoke-grenade volumes, blob shadows (`webgpu/fxMaterials.ts`) |
+| ✅ Post | God rays (High), aim-down-sights focus blur |
 | ⚠️ Draws as stock material | Grass and leaf wind, soldier, face and arm detail shaders, viewmodel "uber" shader, grime and weathering, baked sun occlusion |
-| ⛔ Not drawn yet | Particles, tracers, decals, smoke volumes, blob shadows and dust. These are GLSL `ShaderMaterial`s and get an invisible stand-in until they're ported. The console lists them once (`[webgpu] hidden until ported: …`). |
-| ⬜ Not carried over | God rays, eye adaptation, aim-down-sights depth of field, the far shadow cascade blend |
+| ⛔ Not drawn yet | Ambient dust motes. GLSL `ShaderMaterial`s without a port get an invisible stand-in; the console lists them once (`[webgpu] hidden until ported: …`). |
+| ⬜ Not carried over | Eye adaptation, the far shadow cascade blend |
 
-**Before WebGPU can become the default**, port the effects first (particles, tracers and decals are what make shooting feel right). Then do the viewmodel and soldier shaders, then foliage wind. Each port is a function in `webgpu/materials.ts` that builds a node material from the original's uniforms. The sky and terrain ports show the pattern.
+**Before WebGPU can become the default**, port the viewmodel and soldier detail shaders, then foliage wind, and compare frame times on real GPUs. Each port builds a node material from the original's uniforms: world materials in `webgpu/materials.ts`, effects in `webgpu/fxMaterials.ts`. Effects tag their GLSL material with `userData.fx` (the live uniform objects the port should read), so the effect code itself never branches on the renderer.
+
+Particles draw differently on WebGPU: GPU points are always one pixel there, so each pool draws as an instanced sprite (one camera-facing quad per particle) that reads the pool's own buffers.
+
+## What's next for image quality
+
+three.js r187 ships more post nodes we can add to the WebGPU chain, roughly in order of payoff for a military shooter:
+
+| Node | Gives | Cost / catch |
+| --- | --- | --- |
+| `SSRNode` | Screen-space reflections on wet ground, glass, metal | Needs metalness/roughness in the MRT; High/Ultra only |
+| `TAAUNode` / `FSR1Node` | Render below native and upscale temporally | Big frame-time win at 1440p/4K; pairs with dynamic resolution |
+| `SSGINode` | Screen-space bounce light | Expensive; an "Ultra" preset at most |
+| `lensDirt`, `ChromaticAberrationNode` | Cinematic lens look on explosions and the sun | Cheap; easy to overdo |
+| `Lut3DNode` | Per-map colour grading from a LUT authored in any grading tool | Replaces the hand-tuned grade constants |
 
 ## Lighting model (both pipelines)
 

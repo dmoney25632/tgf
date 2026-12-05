@@ -32,6 +32,7 @@ import {
 import type { Node } from "three/webgpu";
 import { SKY_NAME } from "../Atmosphere";
 import { BAKED_UNIFORMS, isBakePatched } from "../BakedLighting";
+import { portFx } from "./fxMaterials";
 import { MAX_SKY_VOLUMES, SKY_EDGE, SKY_FLOOR, SKY_OCCLUSION_UNIFORMS, SKY_RAMP } from "../SkyOcclusion";
 
 /**
@@ -43,10 +44,11 @@ import { MAX_SKY_VOLUMES, SKY_EDGE, SKY_FLOOR, SKY_OCCLUSION_UNIFORMS, SKY_RAMP 
  * This module ports the materials that matter most to TSL, and hides the
  * GLSL-only objects it hasn't ported yet so they can't break a frame.
  *
- * Ported: sky dome, terrain splat, roofed-interior sky occlusion and the
- * per-vertex light bake (sky visibility + sun bounce) on every lit material.
- * Hidden until ported: ShaderMaterial effects (particles, streaks, decals,
- * smoke volumes, blob shadows, dust).
+ * Ported: sky dome, terrain splat, roofed-interior sky occlusion, the
+ * per-vertex light bake (sky visibility + sun bounce) on every lit material,
+ * and every combat effect (particles, sparks/tracers, decals, smoke grenade
+ * volumes, blob shadows: see fxMaterials.ts).
+ * Hidden until ported: ambient dust motes.
  * Drawn as stock (hook ignored): grass/leaf wind, soldier/face/arms detail,
  * viewmodel uber shader, baked sun occlusion, weathering, grime.
  */
@@ -77,12 +79,13 @@ export function adaptScene(root: THREE.Object3D, worldLighting = true) {
       if (seen.has(m)) continue;
       let next = portMaterial(o, m);
       if (!next && isGlslOnly(m)) {
+        const drawnElsewhere = !!m.userData.fx; // particles: drawn by a child sprite
         // Effect pools toggle `visible` themselves, so swap in a material that
         // never draws instead of hiding the object. Their code keeps writing
         // the original's uniforms, harmlessly.
         next = placeholderFor(o);
         const k = m.name || o.name || o.type;
-        hiddenKinds.set(k, (hiddenKinds.get(k) ?? 0) + 1);
+        if (!drawnElsewhere) hiddenKinds.set(k, (hiddenKinds.get(k) ?? 0) + 1);
       }
       if (!next) {
         seen.add(m);
@@ -116,6 +119,7 @@ function placeholderFor(o: THREE.Object3D) {
 }
 
 function portMaterial(o: THREE.Object3D, m: THREE.Material): THREE.Material | null {
+  if (m.userData.fx) return portFx(o, m);
   if (m.userData.terrainUniforms) return terrainMaterial(m as THREE.MeshStandardMaterial);
   if (o.name === SKY_NAME || (m as THREE.ShaderMaterial).uniforms?.cover) return skyMaterial(m as THREE.ShaderMaterial);
   return null;

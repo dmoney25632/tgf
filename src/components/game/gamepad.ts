@@ -9,7 +9,9 @@ import { PAD, padLayoutFromId, type InputDevice, type PadLayout } from "@/game/c
  *  - useInputDevice(): which device the player last touched (for glyphs);
  *  - useGamepadNav(): spatial focus navigation for the top-most open menu.
  * The poller only runs while something is subscribed, and only edges that
- * happen after a menu opens reach it (a held button never "clicks").
+ * happen after a menu opens reach it (a held button never "clicks"). With no
+ * pad connected it doesn't poll every frame: it wakes on `gamepadconnected`
+ * (plus a slow check for browsers that only expose a pad once polled).
  */
 
 export type DeviceSnapshot = { device: InputDevice; layout: PadLayout; connected: boolean };
@@ -30,6 +32,7 @@ let snap: DeviceSnapshot = SERVER_SNAP;
 const listeners = new Set<() => void>();
 const navStack: NavEntry[] = [];
 let raf = 0;
+let slowTimer = 0;
 let prevMask = -1;
 let heldDir: Dir | null = null;
 let nextRepeat = 0;
@@ -64,15 +67,20 @@ function stickDir(gp: Gamepad): Dir | null {
   return Math.abs(x) > Math.abs(y) ? (x > 0 ? "right" : "left") : y > 0 ? "down" : "up";
 }
 
+const SLOW_POLL_MS = 1000;
+
 function tick(now: number) {
-  raf = requestAnimationFrame(tick);
+  raf = 0;
   const gp = pickPad();
   if (!gp) {
     if (snap.connected) setSnap({ connected: false });
     prevMask = -1;
     heldDir = null;
+    // Idle until a pad shows up (event or slow poll).
+    slowTimer ||= window.setTimeout(slowPoll, SLOW_POLL_MS);
     return;
   }
+  raf = requestAnimationFrame(tick);
   const mask = maskOf(gp);
   const dir = (mask & (1 << PAD.UP) ? "up" : mask & (1 << PAD.DOWN) ? "down" : mask & (1 << PAD.LEFT) ? "left" : mask & (1 << PAD.RIGHT) ? "right" : null) ?? stickDir(gp);
   const first = prevMask < 0;
@@ -120,6 +128,17 @@ function onDomKbm(e: Event) {
   if (e.type !== "keydown") clearPadFocus();
 }
 
+function slowPoll() {
+  slowTimer = 0;
+  if (!raf && (listeners.size || navStack.length)) tick(performance.now());
+}
+
+function wake() {
+  window.clearTimeout(slowTimer);
+  slowTimer = 0;
+  if (!raf) raf = requestAnimationFrame(tick);
+}
+
 function retain() {
   if (typeof window === "undefined") return;
   if (!domBound) {
@@ -127,8 +146,9 @@ function retain() {
     window.addEventListener("keydown", onDomKbm, true);
     window.addEventListener("mousedown", onDomKbm, true);
     window.addEventListener("mousemove", onDomKbm, { passive: true });
+    window.addEventListener("gamepadconnected", wake);
   }
-  if (!raf) {
+  if (!raf && !slowTimer) {
     prevMask = -1;
     raf = requestAnimationFrame(tick);
   }
@@ -138,11 +158,14 @@ function release() {
   if (listeners.size || navStack.length) return;
   cancelAnimationFrame(raf);
   raf = 0;
+  window.clearTimeout(slowTimer);
+  slowTimer = 0;
   if (domBound) {
     domBound = false;
     window.removeEventListener("keydown", onDomKbm, true);
     window.removeEventListener("mousedown", onDomKbm, true);
     window.removeEventListener("mousemove", onDomKbm);
+    window.removeEventListener("gamepadconnected", wake);
   }
 }
 

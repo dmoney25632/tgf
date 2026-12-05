@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { FX_LIGHT_PARS, type FxLightUniforms } from "./FxLighting";
 import { fbm, hash, noise, sat, sstep } from "./ProceduralFx";
+import type { FxTag } from "../render/webgpu/fxMaterials";
 
 /** Atlas tiles (4 × 4). */
 export const DECAL = {
@@ -361,6 +362,7 @@ export class DecalPool {
     mat.uniforms.nmap.value = this.ntex;
     mat.uniforms.life = this.lifeU;
     Object.assign(mat.uniforms, this.light);
+    mat.userData.fx = { kind: "decals", life: this.lifeU, light: this.light, map: this.tex, nmap: this.ntex, cols: COLS, rows: ROWS } satisfies FxTag;
     this.mesh = new THREE.InstancedMesh(geo, mat, capacity);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;

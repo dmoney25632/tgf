@@ -14,12 +14,11 @@ import { OperatorPreview } from "./operator-preview";
 import { PAD_FOCUS_CSS, useGamepadNav, useInputDevice } from "./gamepad";
 import { SettingsPanel, type SettingsTab } from "./settings-panel";
 import { uiSound } from "./ui-sound";
-import dynamic from "next/dynamic";
+import { preloadable, whenIdle } from "@/components/preloadable";
 import { describeMode, type ModeContext, type PlayMode } from "./mode-summary";
-// The picker draws map overviews from the full map definitions: fetch it (and
-// them) when the player opens it, not with the lobby.
-const loadModePicker = () => import("./mode-picker").then((m) => m.ModePicker);
-const ModePicker = dynamic(loadModePicker, { ssr: false });
+// The picker draws map overviews from the full map definitions: kept out of
+// the lobby bundle and warmed in idle time, so it opens on the next frame.
+const ModePicker = preloadable(() => import("./mode-picker").then((m) => m.ModePicker));
 
 
 const sfxClick = () => uiSound("click");
@@ -85,9 +84,10 @@ export function LobbyView({
   useGamepadNav(rootRef, { onStart: () => !primary.disabled && primary.onClick() }, !overlay);
   const m = describeMode(mode);
   const slots = Math.max(0, maxPlayers - 1 - members.length);
+  useEffect(() => whenIdle(ModePicker.preload), []);
 
   return (
-    <div ref={rootRef} className="fixed inset-0 overflow-y-auto bg-black text-neutral-100">
+    <div ref={rootRef} data-covers-backdrop className="fixed inset-0 overflow-y-auto bg-black text-neutral-100">
       <style>{PAD_FOCUS_CSS}</style>
       <div aria-hidden className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_50%_35%,rgba(255,255,255,.08),transparent_60%)]" />
 
@@ -123,7 +123,7 @@ export function LobbyView({
 
           <div className="order-1 flex flex-col items-center md:order-2">
             <div className="relative aspect-[4/5] w-full max-w-[22rem] overflow-hidden rounded-3xl bg-[radial-gradient(circle_at_50%_78%,rgba(255,255,255,.1),transparent_65%)]">
-              <OperatorPreview look={look} />
+              <OperatorPreview look={look} paused={overlay} />
             </div>
             <div className="mt-2 flex items-center gap-3">
               <div className="text-center">

@@ -58,7 +58,7 @@ export function CharacterEditor({ callsign, backHref }: { callsign: string; back
     });
   }, []);
 
-  if (!c) return <div className="fixed inset-0 bg-black" aria-busy="true" />;
+  if (!c) return <div data-covers-backdrop className="fixed inset-0 bg-black" aria-busy="true" />;
 
   const dirty = JSON.stringify(c) !== saved;
   const setLook = (patch: Partial<CharacterLook>) => setC({ ...c, look: { ...c.look, ...patch } });
@@ -71,7 +71,7 @@ export function CharacterEditor({ callsign, backHref }: { callsign: string; back
   };
 
   return (
-    <div className="min-h-dvh bg-black text-neutral-100">
+    <div data-covers-backdrop className="min-h-dvh bg-black text-neutral-100">
       <header className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 pt-5 md:px-8">
         <Link href={backHref} onClick={() => uiSound("click")} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "gap-1.5 text-neutral-400")}>
           <ArrowLeft className="size-4" /> Lobby

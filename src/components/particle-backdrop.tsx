@@ -8,10 +8,13 @@ import { useEffect, useRef } from "react";
  * missions, co-op lobby, loadout). Drifting specks, faint links between
  * neighbours, a soft wake around the cursor.
  *
- * Cheap on purpose: Canvas 2D, ~1 particle per 9k px² (max 170), and it
- * stops drawing while a match is running (the game canvas carries
- * data-engine) or the tab is hidden. Static frame for reduced motion.
+ * Cheap on purpose: Canvas 2D, ~1 particle per 9k px² (max 170), links and
+ * specks batched into a few paths by opacity, and it stops drawing while a
+ * match is running (the game canvas carries data-engine), while an opaque
+ * full-screen view covers it (`data-covers-backdrop`, e.g. the lobby) or the
+ * tab is hidden. Static frame for reduced motion.
  */
+
 export function ParticleBackdrop() {
   const pathname = usePathname();
   if (pathname === "/") return null; // the landing page has its own particle scene
@@ -70,9 +73,14 @@ export function ParticleField({ className, overlay = false }: { className?: stri
 
     let raf = 0;
     let last = performance.now();
-    let engineCheck = 0;
-    let engineOn = false;
+    let coverCheck = 0;
+    let covered = false;
     const LINK = 110;
+    // Opacity buckets: one path per bucket instead of one stroke/fill per
+    // link or speck (steps of ~0.01 alpha, invisible on this field).
+    const LINK_A = 0.12, LINK_B = 12, DOT_B = 24;
+    const linkSegs: number[][] = Array.from({ length: LINK_B }, () => []);
+    const dotSegs: number[][] = Array.from({ length: DOT_B }, () => []);
 
     const draw = (now: number, dt: number) => {
       ctx.clearRect(0, 0, w, h);
@@ -83,16 +91,17 @@ export function ParticleField({ className, overlay = false }: { className?: stri
         const dx = p.x - mouse.x, dy = p.y - mouse.y;
         const d2 = dx * dx + dy * dy;
         if (d2 < 120 * 120 && d2 > 1) {
-          const f = (1 - Math.sqrt(d2) / 120) * 40 * dt;
-          p.x += (dx / Math.sqrt(d2)) * f;
-          p.y += (dy / Math.sqrt(d2)) * f;
+          const d = Math.sqrt(d2);
+          const f = (1 - d / 120) * 40 * dt;
+          p.x += (dx / d) * f;
+          p.y += (dy / d) * f;
         }
         if (p.y < -10) { p.y = h + 10; p.x = Math.random() * w; }
         if (p.x < -10) p.x = w + 10;
         if (p.x > w + 10) p.x = -10;
       }
       // Links between near neighbours.
-      ctx.lineWidth = 0.6;
+      for (const b of linkSegs) b.length = 0;
       for (let i = 0; i < ps.length; i++) {
         const a = ps[i];
         for (let j = i + 1; j < ps.length; j++) {
@@ -101,18 +110,36 @@ export function ParticleField({ className, overlay = false }: { className?: stri
           const d2 = dx * dx + dy * dy;
           if (d2 > LINK * LINK) continue;
           const k = 1 - Math.sqrt(d2) / LINK;
-          ctx.strokeStyle = `rgba(255,255,255,${(k * k * 0.12).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
+          const bucket = Math.min(LINK_B - 1, Math.floor(k * k * LINK_B));
+          linkSegs[bucket].push(a.x, a.y, b.x, b.y);
         }
       }
+      ctx.lineWidth = 0.6;
+      for (let n = 0; n < LINK_B; n++) {
+        const segs = linkSegs[n];
+        if (!segs.length) continue;
+        ctx.strokeStyle = `rgba(255,255,255,${(((n + 0.5) / LINK_B) * LINK_A).toFixed(3)})`;
+        ctx.beginPath();
+        for (let i = 0; i < segs.length; i += 4) {
+          ctx.moveTo(segs[i], segs[i + 1]);
+          ctx.lineTo(segs[i + 2], segs[i + 3]);
+        }
+        ctx.stroke();
+      }
+      for (const b of dotSegs) b.length = 0;
       for (const p of ps) {
         const tw = 0.6 + 0.4 * Math.sin(t * 1.3 + p.ph);
-        ctx.fillStyle = `rgba(255,255,255,${(p.a * tw).toFixed(3)})`;
+        dotSegs[Math.min(DOT_B - 1, Math.floor(p.a * tw * DOT_B))].push(p.x, p.y, p.r);
+      }
+      for (let n = 0; n < DOT_B; n++) {
+        const dots = dotSegs[n];
+        if (!dots.length) continue;
+        ctx.fillStyle = `rgba(255,255,255,${((n + 0.5) / DOT_B).toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        for (let i = 0; i < dots.length; i += 3) {
+          ctx.moveTo(dots[i] + dots[i + 2], dots[i + 1]);
+          ctx.arc(dots[i], dots[i + 1], dots[i + 2], 0, Math.PI * 2);
+        }
         ctx.fill();
       }
     };
@@ -121,11 +148,11 @@ export function ParticleField({ className, overlay = false }: { className?: stri
       raf = requestAnimationFrame(frame);
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      if (now > engineCheck) {
-        engineCheck = now + 1000;
-        engineOn = !overlay && !!document.querySelector("canvas[data-engine]");
+      if (now > coverCheck) {
+        coverCheck = now + 250;
+        covered = !overlay && !!document.querySelector("canvas[data-engine], [data-covers-backdrop]");
       }
-      if (document.hidden || engineOn) return;
+      if (document.hidden || covered) return;
       draw(now, dt);
     };
     if (reduced) draw(performance.now(), 0);

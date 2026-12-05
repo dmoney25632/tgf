@@ -8,7 +8,7 @@ export const metadata = { title: "Character · TGF" };
 
 export default function CharacterPage({ params }: PageProps<"/play/[gameId]/character">) {
   return (
-    <Suspense fallback={<div className="fixed inset-0 bg-black" />}>
+    <Suspense fallback={<div data-covers-backdrop className="fixed inset-0 bg-black" />}>
       <CharacterContent params={params} />
     </Suspense>
   );

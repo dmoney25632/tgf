@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { QualityName } from "../config";
 import { FX_LIGHT_PARS, fxLightingFor, type FxLighting } from "./FxLighting";
+import type { FxTag } from "../render/webgpu/fxMaterials";
 
 /** Puffs per smoke-grenade cloud by quality (the cloud keeps its size; fewer, bigger puffs on low). */
 export const SMOKE_VOLUME_PUFFS: Record<QualityName, number> = { low: 14, medium: 22, high: 30 };
@@ -140,6 +141,7 @@ export class SmokeVolume {
       fog: true,
     });
     Object.assign(this.material.uniforms, this.light.uniforms);
+    this.material.userData.fx = { kind: "smoke", light: this.light.uniforms } satisfies FxTag;
     this.mesh = new THREE.InstancedMesh(geo, this.material, cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;

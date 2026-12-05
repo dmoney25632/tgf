@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { preload } from "react-dom";
 
 /**
  * Landing hero: the game's VK-7 carbine as ~32k white particles floating in
@@ -143,6 +144,9 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
 }
 
 export function ParticleRifle({ href = "/login" }: { href?: string }) {
+  // Start the point cloud download from the prerendered HTML, in parallel with
+  // the JS, instead of after hydration (matches the CORS-mode fetch below).
+  preload(POINTS_URL, { as: "fetch", crossOrigin: "anonymous" });
   const router = useRouter();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const goRef = useRef<() => void>(() => {});

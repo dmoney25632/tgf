@@ -14,7 +14,7 @@ export default function PlayPage({ params }: PageProps<"/play/[gameId]">) {
   return (
     <Suspense
       fallback={
-        <div className="fixed inset-0 flex items-center justify-center bg-black font-mono text-xs tracking-[0.3em] text-neutral-500 uppercase">
+        <div data-covers-backdrop className="fixed inset-0 flex items-center justify-center bg-black font-mono text-xs tracking-[0.3em] text-neutral-500 uppercase">
           Loading…
         </div>
       }

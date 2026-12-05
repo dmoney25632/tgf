@@ -30,6 +30,8 @@ import {
 import { ao } from "three/addons/tsl/display/GTAONode.js";
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import { traa } from "three/addons/tsl/display/TRAANode.js";
+import { godrays } from "three/addons/tsl/display/GodraysNode.js";
+import { gaussianBlur } from "three/addons/tsl/display/GaussianBlurNode.js";
 import type { Node } from "three/webgpu";
 import type { QualityPreset } from "../../config";
 import { DEFAULT_GRADE, analyzeHdri, getAtmosphere, type GradeDef } from "../Atmosphere";
@@ -51,6 +53,9 @@ const POST = {
   aoScale: 1.1,
   vignette: 0.38,
   grain: 0.014,
+  /** God rays: raymarch steps, and in-scattered sunlight per unit of haze density (× sun radiance). */
+  shaftSteps: 40,
+  shaftStrength: 0.08,
 };
 
 /** Frames between GPU timestamp readbacks. */
@@ -97,6 +102,10 @@ export class WebGpuPipeline implements Pipeline {
   private readonly aoMix = uniform(1);
   private readonly bloomMix = uniform(1);
   private readonly grainSeed = uniform(0);
+  private readonly focusU = uniform(0);
+  private readonly shaftColor = uniform(new THREE.Color(1, 0.95, 0.85));
+  /** The shadow map the god-ray pass was built against (null = built without shafts). */
+  private shaftsFor: THREE.Texture | null = null;
   resolutionVersion = 0;
   focusBlur = 0;
   /** GPU timing: timestamp queries resolved every TIMER_FRAMES frames (when the adapter supports them). */
@@ -149,10 +158,14 @@ export class WebGpuPipeline implements Pipeline {
     // The engine adds effect pools and props after constructing the pipeline.
     adaptScene(this.scene);
     adaptScene(this.viewScene, false);
-    // Compile behind the loading screen instead of on visible frames.
-    await Promise.all([this.renderer.compileAsync(this.scene, this.camera), this.renderer.compileAsync(this.viewScene, this.viewCamera)]).catch((e) =>
-      console.warn("[webgpu] precompile failed", e),
-    );
+    // Compile behind the loading screen instead of on visible frames. One scene
+    // at a time: compileAsync keeps per-call state on the renderer and isn't reentrant.
+    try {
+      await this.renderer.compileAsync(this.scene, this.camera);
+      if (!this.disposed) await this.renderer.compileAsync(this.viewScene, this.viewCamera);
+    } catch (e) {
+      console.warn("[webgpu] precompile failed", e);
+    }
     if (this.disposed) return;
     this.ready = true;
     const hidden = hiddenSummary();
@@ -215,14 +228,30 @@ export class WebGpuPipeline implements Pipeline {
     aoPass.thickness.value = POST.aoThickness;
     aoPass.scale.value = POST.aoScale;
     const occlusion = mix(float(1), aoPass.getTextureNode().r, this.aoMix);
-    const lit = vec4(color.rgb.mul(occlusion), 1);
+    let lit: Node<"vec4"> = vec4(color.rgb.mul(occlusion), 1);
+
+    // God rays (High): raymarched through the sun's shadow map, so they only
+    // exist once that map does. render() rebuilds this graph when it appears.
+    const shadowDepth = this.shadowDepth();
+    if (shadowDepth) {
+      const shafts = godrays(depth, this.camera, this.sun);
+      shafts.raymarchSteps.value = POST.shaftSteps;
+      // The pass returns the lit-haze density along each view ray: add it as in-scattered sunlight.
+      lit = vec4(lit.rgb.add(shafts.getTextureNode().r.mul(this.shaftColor)), 1);
+    }
+    this.shaftsFor = shadowDepth;
 
     const aa = traa(lit, depth, vel, this.camera);
 
     // Viewmodel: own pass, MSAA, never reprojected (no smearing on the gun).
     const vm = pass(this.viewScene, this.viewCamera, { samples: 4 });
     const vmColor = vm.getTextureNode("output");
-    const composed = mix(aa.rgb, vmColor.rgb, clamp(vmColor.a, 0, 1));
+    // Aim-down-sights focus: the periphery of the world softens while the gun stays sharp.
+    const soft = gaussianBlur(aa, 1, 3, { resolutionScale: 0.5 });
+    const r2 = dot(screenUV.sub(0.5), screenUV.sub(0.5));
+    const focus = this.focusU.mul(smoothstep(0.04, 0.3, r2)).mul(mix(0.45, 0.8, smoothstep(0.04, 0.3, r2)));
+    const focused = mix(aa.rgb, soft.rgb, clamp(focus, 0, 1));
+    const composed = mix(focused, vmColor.rgb, clamp(vmColor.a, 0, 1));
 
     const glow = bloom(vec4(composed, 1), POST.bloomStrength, POST.bloomRadius, POST.bloomThreshold);
     const hdr = composed.add(glow.rgb.mul(this.bloomMix));
@@ -250,6 +279,12 @@ export class WebGpuPipeline implements Pipeline {
       c.addAssign(n.mul(POST.grain).mul(float(1).sub(c.mul(0.6))));
       return vec4(c, 1);
     })();
+  }
+
+  /** The sun's shadow depth texture when this preset wants god rays and the map exists. */
+  private shadowDepth(): THREE.Texture | null {
+    if (!this.quality?.godRays || !this.quality.postProcessing || !this.sun.castShadow) return null;
+    return (this.sun.shadow.map as unknown as { depthTexture?: THREE.Texture } | null)?.depthTexture ?? null;
   }
 
   get canvas() {
@@ -315,9 +350,9 @@ export class WebGpuPipeline implements Pipeline {
     this.renderer.setPixelRatio(this.basePixelRatio * this.dyn.scale);
     this.renderer.shadowMap.enabled = q.shadows;
     this.sun.castShadow = q.shadows;
+    // WebGPU's shadow node resizes its own map when mapSize changes; dropping the
+    // map (the WebGL idiom) would orphan it and the god-ray pass that samples it.
     this.sun.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
-    this.sun.shadow.map?.dispose();
-    this.sun.shadow.map = null;
     // Quality toggles are uniforms, so switching presets never rebuilds shaders.
     this.aoMix.value = q.postProcessing && q.ambientOcclusion ? 1 : 0;
     this.bloomMix.value = q.postProcessing && q.bloom ? 1 : 0;
@@ -339,6 +374,14 @@ export class WebGpuPipeline implements Pipeline {
       adaptScene(this.viewScene, false);
     }
     sunRadiance.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
+    this.focusU.value = this.focusBlur;
+    // Shafts take the sun's hue; their strength rides the sun so night maps stay dark.
+    this.shaftColor.value.copy(this.sun.color).multiplyScalar(this.sun.intensity * POST.shaftStrength);
+    // The god-ray pass binds the shadow map's texture: rebuild when it appears or is replaced.
+    if (this.shadowDepth() !== this.shaftsFor) {
+      this.post.outputNode = this.buildPost();
+      this.post.needsUpdate = true;
+    }
     this.grainSeed.value = (Math.floor((performance.now() / 1000) * 24) % 1000) * 0.618;
     this.renderer.info.reset();
     this.post.render();

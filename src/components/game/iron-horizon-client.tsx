@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import dynamic from "next/dynamic";
+import { preloadable, whenIdle } from "@/components/preloadable";
 import type { GameEngine } from "@/game/core/Engine";
 import type { EngineEvent, MatchSummary } from "@/game/core/GameMode";
 import type { SurvivalGameMode } from "@/game/survival/SurvivalGameMode";
@@ -21,21 +21,21 @@ import { useGamepadNav, useInputDevice } from "./gamepad";
 import { getMission } from "@/game/missions/campaign";
 
 // Screens the lobby doesn't show are split out of the /play bundle and fetched
-// on demand (co-op pulls in the realtime client). In-match overlays are
-// preloaded as soon as a match starts, so they open without a blank frame.
-const loadCoop = () => import("@/components/coop/coop-app").then((m) => m.CoopApp);
-const loadMissionScreen = () => import("@/components/missions/mission-screen").then((m) => m.MissionScreen);
-const loadMissionDebrief = () => import("@/components/missions/mission-debrief").then((m) => m.MissionDebrief);
-const loadShop = () => import("./shop-overlay").then((m) => m.ShopOverlay);
-const loadSummary = () => import("./match-summary").then((m) => m.MatchSummaryView);
-const loadPause = () => import("./pause-menu").then((m) => m.PauseMenu);
-const CoopApp = dynamic(loadCoop, { ssr: false });
-const MissionScreen = dynamic(loadMissionScreen, { ssr: false });
-const MissionDebrief = dynamic(loadMissionDebrief, { ssr: false });
-const ShopOverlay = dynamic(loadShop, { ssr: false });
-const MatchSummaryView = dynamic(loadSummary, { ssr: false });
-const PauseMenu = dynamic(loadPause, { ssr: false });
-const preloadMatchOverlays = () => void Promise.all([loadShop(), loadSummary(), loadPause(), loadMissionDebrief()]).catch(() => {});
+// on demand (co-op pulls in the realtime client). Each is warmed before it can
+// be needed (idle time in the lobby, party sheet, match start) so it renders
+// on its first frame instead of suspending (see components/preloadable).
+const CoopApp = preloadable(() => import("@/components/coop/coop-app").then((m) => m.CoopApp));
+const MissionScreen = preloadable(() => import("@/components/missions/mission-screen").then((m) => m.MissionScreen));
+const MissionDebrief = preloadable(() => import("@/components/missions/mission-debrief").then((m) => m.MissionDebrief));
+const ShopOverlay = preloadable(() => import("./shop-overlay").then((m) => m.ShopOverlay));
+const MatchSummaryView = preloadable(() => import("./match-summary").then((m) => m.MatchSummaryView));
+const PauseMenu = preloadable(() => import("./pause-menu").then((m) => m.PauseMenu));
+const preloadMatchOverlays = () => {
+  ShopOverlay.preload();
+  MatchSummaryView.preload();
+  PauseMenu.preload();
+  MissionDebrief.preload();
+};
 
 const LOBBY_KEY = "tgf.iron-horizon.lobby";
 
@@ -106,6 +106,16 @@ export function IronHorizonClient({
     });
   }, [partyTransport]);
 
+  // Warm the screens the lobby links to (missions; co-op when parties are on).
+  useEffect(
+    () =>
+      whenIdle(() => {
+        MissionScreen.preload();
+        if (partyTransport) CoopApp.preload();
+      }, 6000),
+    [partyTransport],
+  );
+
   const enterParty = useCallback((code: string, host: boolean, c: LobbyChoice, world = false) => {
     saveLobby(c);
     setChoice(c);
@@ -120,7 +130,7 @@ export function IronHorizonClient({
     if (window.location.search.includes("room=")) window.history.replaceState(null, "", window.location.pathname);
   }, []);
 
-  if (!choice || !character) return <div className="fixed inset-0 bg-black" aria-busy="true" />;
+  if (!choice || !character) return <div data-covers-backdrop className="fixed inset-0 bg-black" aria-busy="true" />;
 
   if (party && partyTransport) {
     return (
@@ -293,7 +303,8 @@ export function GameView({ callsign, choice, onAgain, onLobby, extras }: { calls
         if (since > MAX_LOADING_MS) finished = true;
         target = finished && now - t0 > MIN_LOADING_MS ? 1 : 0.32 + 0.6 * frac;
       }
-      shown = Math.max(shown, shown + (target - shown) * 0.16);
+      // Once everything has loaded, close the last stretch quickly: Deploy shouldn't wait on the bar.
+      shown = Math.max(shown, shown + (target - shown) * (target === 1 ? 0.32 : 0.16));
       if (target === 1 && shown > 0.995) shown = 1;
       setProgress((p) => (Math.abs(p - shown) >= 0.004 || shown === 1 ? shown : p));
       if (shown === 1) {
@@ -413,7 +424,7 @@ export function GameView({ callsign, choice, onAgain, onLobby, extras }: { calls
   const showPause = deployed && !locked && !shopOpen && !mapOpen && !summary;
 
   return (
-    <div className="fixed inset-0 bg-black">
+    <div data-covers-backdrop className="fixed inset-0 bg-black">
       <div ref={hostRef} className="absolute inset-0" />
 
       {!loadGone && (

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { FX_LIGHT_PARS, type FxLightUniforms } from "./FxLighting";
 import { FLIPBOOK } from "./ProceduralFx";
+import type { FxTag } from "../render/webgpu/fxMaterials";
 
 const UPLOAD = ["position", "color", "alpha", "size", "seed", "age"] as const;
 
@@ -241,6 +242,9 @@ export class ParticleSystem {
       blending: premul ? THREE.CustomBlending : additive ? THREE.AdditiveBlending : THREE.NormalBlending,
       ...(premul ? { blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendEquation: THREE.AddEquation } : {}),
     });
+
+    // What the WebGPU port needs (render/webgpu/fxMaterials.ts).
+    this.material.userData.fx = { kind: "particles", style: this.style, rot: ROT[this.style], premul, additive, light: lit, map: map ?? null } satisfies FxTag;
 
     this.points = new THREE.Points(this.geometry, this.material);
     this.points.frustumCulled = false;

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { FxTag } from "../render/webgpu/fxMaterials";
 
 /**
  * Camera-facing, velocity-stretched quads in one instanced draw call.
@@ -107,6 +108,7 @@ export class StreakSystem {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
+    this.material.userData.fx = { kind: "streaks", uniforms: this.material.uniforms as Extract<FxTag, { kind: "streaks" }>["uniforms"] } satisfies FxTag;
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 4;

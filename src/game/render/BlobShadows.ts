@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { FxTag } from "./webgpu/fxMaterials";
 
 /**
  * Soft contact ("blob") shadows under characters and loose props: one
@@ -83,6 +84,7 @@ export class BlobShadows {
       toneMapped: false,
     });
     this.material.name = "blob-shadow";
+    this.material.userData.fx = { kind: "blobs", opacity: this.material.uniforms.opacity } satisfies FxTag;
     this.mesh = new THREE.InstancedMesh(geo, this.material, max);
     this.mesh.name = "blob-shadows";
     this.mesh.count = 0;

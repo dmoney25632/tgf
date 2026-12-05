@@ -3,17 +3,21 @@
 import { useEffect, useRef } from "react";
 import { humanoidLook, type CharacterLook } from "@/game/character";
 
-type Stage = { setLook: (look: CharacterLook) => void; dispose: () => void };
+type Stage = { setLook: (look: CharacterLook) => void; setPaused: (paused: boolean) => void; dispose: () => void };
 
 /**
  * Turntable render of the player's character (lazy-loads Three.js). One
  * renderer lives for the component's lifetime; changing the look swaps the
  * model in place so clicking through colours never churns GPU contexts.
+ * It only renders while on screen, the tab is visible and `paused` is off
+ * (the lobby pauses it under its full-screen sheets, whose backdrop blur
+ * would otherwise be recomputed every frame).
  */
-export function OperatorPreview({ look, className }: { look: CharacterLook; className?: string }) {
+export function OperatorPreview({ look, className, paused = false }: { look: CharacterLook; className?: string; paused?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Stage | null>(null);
   const lookRef = useRef(look);
+  const pausedRef = useRef(paused);
 
   useEffect(() => {
     const host = ref.current;
@@ -40,12 +44,15 @@ export function OperatorPreview({ look, className }: { look: CharacterLook; clas
         rim.position.set(-2, 2, -2);
         scene.add(key, rim);
 
+        // While the loop is stopped, a resize (which clears the canvas) redraws once.
+        let stopped = false;
         const resize = () => {
           const w = host.clientWidth || 240;
           const h = host.clientHeight || 280;
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
+          if (stopped) renderer.render(scene, camera);
         };
         resize();
         const ro = new ResizeObserver(resize);
@@ -66,6 +73,8 @@ export function OperatorPreview({ look, className }: { look: CharacterLook; clas
 
         let raf = 0;
         let last = performance.now();
+        let visible = true;
+        let held = pausedRef.current;
         const loop = (now: number) => {
           raf = requestAnimationFrame(loop);
           const dt = Math.min(0.05, (now - last) / 1000);
@@ -74,11 +83,43 @@ export function OperatorPreview({ look, className }: { look: CharacterLook; clas
           if (model) model.update(dt, 0, false, 0.05, true);
           renderer.render(scene, camera);
         };
-        raf = requestAnimationFrame(loop);
+        // Run the loop only while it can be seen; the first frame always draws.
+        const sync = () => {
+          const run = visible && !held && !document.hidden;
+          stopped = !run;
+          if (run && !raf) {
+            last = performance.now();
+            raf = requestAnimationFrame(loop);
+          } else if (!run && raf) {
+            cancelAnimationFrame(raf);
+            raf = 0;
+          }
+        };
+        const io = new IntersectionObserver(([e]) => {
+          visible = e.isIntersecting;
+          sync();
+        });
+        io.observe(host);
+        document.addEventListener("visibilitychange", sync);
+        renderer.render(scene, camera);
+        sync();
         stageRef.current = {
-          setLook,
+          setLook: (l) => {
+            setLook(l);
+            if (stopped) {
+              model?.update(0, 0, false, 0.05, true);
+              renderer.render(scene, camera);
+            }
+          },
+          setPaused: (p) => {
+            held = p;
+            sync();
+          },
           dispose: () => {
             cancelAnimationFrame(raf);
+            raf = 0;
+            io.disconnect();
+            document.removeEventListener("visibilitychange", sync);
             ro.disconnect();
             renderer.dispose();
             renderer.forceContextLoss();
@@ -101,6 +142,11 @@ export function OperatorPreview({ look, className }: { look: CharacterLook; clas
     lookRef.current = look;
     stageRef.current?.setLook(look);
   }, [look]);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+    stageRef.current?.setPaused(paused);
+  }, [paused]);
 
   // Decorative: losing its GPU context must not trigger the game's recover prompt.
   return <div ref={ref} data-webgl-optional className={className ?? "h-full w-full"} />;
