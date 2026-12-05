@@ -23,7 +23,7 @@ import { defaultCharacter } from "@/game/character";
 import { WORLD_CHANNEL, WORLD_COUNTDOWN_MS, WORLD_SCAN_MS, listingMeta, pickWorldRoom, readListings } from "@/game/net/world";
 
 const LOADOUT_KEY = "tgf.iron-horizon.coop";
-const DEFAULT_SETTINGS: RoomSettings = { mapId: COOP_MAPS[0]?.id ?? "dustfall-outpost", difficulty: "regular", waveTarget: 10, startWave: 1 };
+const DEFAULT_SETTINGS: RoomSettings = { mapId: COOP_MAPS[0]?.id ?? "brennhollow", difficulty: "regular", waveTarget: 10, startWave: 1 };
 const DEFAULT_LOADOUT: CoopLoadout = { operator: "ridge", primary: "m4a1", secondary: "m9" };
 const JOIN_TIMEOUT_MS = 4500;
 

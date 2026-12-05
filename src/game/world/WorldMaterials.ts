@@ -275,15 +275,21 @@ function makeDecalAtlas(): { color: HTMLCanvasElement; rough: HTMLCanvasElement 
   // 1 oil stain.
   {
     const [x, y] = cell(1);
-    blob(g, x + C / 2, y + C / 2, 90, "rgba(14,12,10,0.7)", 14);
-    blob(gr, x + C / 2, y + C / 2, 80, "rgba(70,70,70,0.9)", 12);
+    // Translucent: the stone should read through, or the stain looks like a hole.
+    blob(g, x + C / 2, y + C / 2, 90, "rgba(22,19,16,0.42)", 14);
+    blob(gr, x + C / 2, y + C / 2, 80, "rgba(90,90,90,0.8)", 12);
   }
   // 2 puddle: dark wet core, muddy rim; very glossy.
   {
     const [x, y] = cell(2);
-    blob(g, x + C / 2, y + C / 2, 115, "rgba(58,50,40,0.55)", 20);
-    blob(g, x + C / 2, y + C / 2, 85, "rgba(34,32,30,0.82)", 16);
-    blob(gr, x + C / 2, y + C / 2, 88, "rgba(10,10,10,1)", 16);
+    // Water darkens the ground it sits on rather than painting over it: a soft
+    // damp rim, a thin wet core and a glossy (not mirror) finish, so it picks up
+    // the sky and the sun's highlight without reading as a black hole where
+    // there's nothing to reflect.
+    blob(g, x + C / 2, y + C / 2, 115, "rgba(52,46,38,0.32)", 20);
+    blob(g, x + C / 2, y + C / 2, 82, "rgba(40,40,40,0.42)", 16);
+    blob(gr, x + C / 2, y + C / 2, 112, "rgba(120,120,120,0.6)", 18);
+    blob(gr, x + C / 2, y + C / 2, 84, "rgba(46,46,46,1)", 16);
   }
   // 3 tyre tracks: two tread bands along v (tileable vertically).
   {

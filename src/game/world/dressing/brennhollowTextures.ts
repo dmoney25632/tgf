@@ -87,7 +87,7 @@ function generate(kind: TexKind, S: number): Pixels {
   return { size: S, albedo, normal, rough };
 }
 
-const NORMAL_STRENGTH: Record<TexKind, number> = { slate: 7, setts: 9, stone: 7, meadow: 4, timber: 5 };
+const NORMAL_STRENGTH: Record<TexKind, number> = { slate: 7, setts: 6.5, stone: 7, meadow: 4, timber: 5 };
 
 /** Texture-space (u, v in 0..1, v up). */
 const SAMPLERS: Record<TexKind, (u: number, v: number, o: Sample) => void> = {
@@ -122,37 +122,57 @@ const SAMPLERS: Record<TexKind, (u: number, v: number, o: Sample) => void> = {
     o.rough = 0.62 + id * 0.15 + damp * 0.2 - lich * 0.05 + 0.1;
   },
   // 2 m tile: granite setts in staggered courses, joints of dirt with the odd tuft.
+  // Each sett is its own stone: cushioned (domed) top, a slight random tilt,
+  // its own granite tone (grey, warm, bluish), uneven widths along the course,
+  // and a smoother, darker crown where boots and tyres polished it.
   setts(u, v, o) {
     const rows = 16;
-    const rv = v * rows;
+    const rv = v * rows + (pnoise(u * 4, v * 4, 4, 21) - 0.5) * 0.18;
     const row = Math.floor(rv), fv = rv - row;
+    const r16 = mod(row, rows);
     const n = 14;
-    const ru = u * n + (row % 2) * 0.5 + (hash2(row, 2) - 0.5) * 0.3;
+    // Warp along the course so joints don't line up on a perfect grid.
+    const ru = u * n + (r16 % 2) * 0.5 + (hash2(r16, 2) - 0.5) * 0.3 + (pnoise(u * 7, v * 7, 7, 22) - 0.5) * 0.3;
     const col = Math.floor(ru), fu = ru - col;
-    const id = hash2(mod(col, n), row, 5);
+    const cid = mod(col, n);
+    const id = hash2(cid, r16, 5);
     const wobble = (pnoise(u * 60, v * 60, 60, 3) - 0.5) * 0.08;
     const eu = Math.min(fu, 1 - fu) + wobble, ev = Math.min(fv, 1 - fv) + wobble;
     const e = Math.min(eu * 1.15, ev);
-    const top = sstep(0.02, 0.2, e);
+    const top = sstep(0.025, 0.16, e);
     const worn = pfbm(u * 30, v * 30, 30, 2, 7);
-    o.h = top * (0.75 + id * 0.25) * (0.9 + worn * 0.2) + Math.sqrt(Math.max(0, e)) * 0.25;
+    // Cushion profile plus a per-stone tilt (setts settle unevenly).
+    const dome = Math.sqrt(Math.max(0, Math.min(1, e * 2.2)));
+    const tu = (hash2(cid, r16, 31) - 0.5) * 0.35, tv = (hash2(cid, r16, 32) - 0.5) * 0.35;
+    const sunk = hash2(cid, r16, 33) < 0.12 ? -0.18 : 0;
+    o.h = top * (0.55 + dome * 0.35 + (fu - 0.5) * tu + (fv - 0.5) * tv + sunk + id * 0.1) + worn * 0.05;
     const speck = hash2(Math.floor(u * 512), Math.floor(v * 512), 9);
-    const base = 0.38 + id * 0.16 + (speck - 0.5) * 0.06;
-    const warm = hash2(mod(col, n), row, 8);
-    let r = base + warm * 0.05, g = base + warm * 0.02, b = base - 0.01 - warm * 0.03;
+    const fleck = hash2(Math.floor(u * 900), Math.floor(v * 900), 19);
+    const base = 0.34 + id * 0.18 + (speck - 0.5) * 0.07 + (fleck > 0.93 ? 0.08 : fleck < 0.05 ? -0.07 : 0);
+    // Granite families: neutral grey, warm pink-grey and cool blue-grey.
+    const fam = hash2(cid, r16, 8);
+    let r = base, g = base, b = base;
+    if (fam < 0.33) { r += 0.045; g += 0.012; b -= 0.03; }
+    else if (fam > 0.72) { r -= 0.02; g += 0.0; b += 0.025; }
+    // Polished, slightly darker crown in the middle of each stone.
+    const crown = sstep(0.12, 0.35, e) * (0.5 + worn * 0.5);
+    r *= 1 - crown * 0.08;
+    g *= 1 - crown * 0.08;
+    b *= 1 - crown * 0.07;
+    // Dried mud washed across in patches, heavier near the joints.
     const mudN = pfbm(u * 6, v * 6, 6, 3, 4);
-    const mud = sstep(0.55, 0.75, mudN) * 0.4;
+    const mud = sstep(0.55, 0.78, mudN) * (0.25 + (1 - top) * 0.3);
     r = r * (1 - mud) + 0.33 * mud;
     g = g * (1 - mud) + 0.29 * mud;
     b = b * (1 - mud) + 0.22 * mud;
     // Joints: dark grit, mossy green in places.
     const j = 1 - top;
     const moss = sstep(0.5, 0.7, pfbm(u * 10 + 3, v * 10, 10, 2, 12));
-    const jr = 0.18 + moss * 0.02, jg = 0.16 + moss * 0.1, jb = 0.12;
+    const jr = 0.17 + moss * 0.02, jg = 0.155 + moss * 0.1, jb = 0.12;
     o.r = r * (1 - j) + jr * j;
     o.g = g * (1 - j) + jg * j;
     o.b = b * (1 - j) + jb * j;
-    o.rough = 0.72 + j * 0.25 - top * worn * 0.12;
+    o.rough = 0.78 + j * 0.2 - crown * 0.2 + mud * 0.1;
   },
   // 2.4 m tile: rubble-stone masonry, irregular stones in rough courses, lime mortar.
   stone(u, v, o) {

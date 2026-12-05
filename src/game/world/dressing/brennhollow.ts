@@ -245,11 +245,13 @@ export const brennhollow: Dressing = (kit) => {
     curb(x0, z1, -3.2, z1);
     curb(4.2, z1, x1, z1);
     // Puddles, oil, tracks across the setts, scorch from shells, rubble and bricks off the houses.
+    // Mostly cracks and grit; a few puddles in the gutters. Scorch is placed by hand below.
     for (let i = 0; i < 18; i++) {
       const x = x0 + 1 + r() * (x1 - x0 - 2), z = z0 + 1 + r() * (z1 - z0 - 2);
       if (!free(x, z, 0.4)) continue;
       const k = r();
-      groundDecal(B, k < 0.35 ? "puddle" : k < 0.55 ? "oil" : k < 0.75 ? "cracks" : k < 0.88 ? "specks" : "burn", x, z, 1.4 + r() * 2.4, 1.2 + r() * 2, r() * 6, 0xffffff, undefined, "decor", 0.03);
+      const kind = k < 0.2 ? "puddle" : k < 0.3 ? "oil" : k < 0.7 ? "cracks" : "specks";
+      groundDecal(B, kind, x, z, 1.4 + r() * 2.4, 1.2 + r() * 2, r() * 6, 0xffffff, undefined, "decor", 0.03);
     }
     groundDecal(B, "burn", -4.5, -4.5, 4.2, 4.2, 0.6, 0xffffff, undefined, "decor", 0.031);
     groundDecal(B, "burn", 6.5, 1.5, 3.4, 3.4, 1.3, 0xffffff, undefined, "decor", 0.031);
@@ -445,7 +447,7 @@ export const brennhollow: Dressing = (kit) => {
     const x = (r() * 2 - 1) * 46, z = (r() * 2 - 1) * 46;
     if (!free(x, z, 0.3)) continue;
     const k = r();
-    const kind = roadAt(x, z) > 0.3 ? (k < 0.4 ? "tracks" : k < 0.7 ? "puddle" : "specks") : k < 0.3 ? "puddle" : k < 0.45 ? "burn" : k < 0.75 ? "specks" : "baseDirt";
+    const kind = roadAt(x, z) > 0.3 ? (k < 0.4 ? "tracks" : k < 0.7 ? "puddle" : "specks") : k < 0.22 ? "puddle" : k < 0.3 ? "burn" : k < 0.7 ? "specks" : "baseDirt";
     groundDecal(B, kind, x, z, 1.6 + r() * 2.4, 1.4 + r() * 2, r() * 6, 0xffffff);
   }
   // Brick and plaster spilled into the street below damaged facades.

@@ -501,6 +501,22 @@ const perches = [
   { x: 8.5, y: 3.0, z: 31 },
 ];
 
+/**
+ * Fuel drums (shoot to ignite, chain in blasts). Kept against walls and
+ * wrecks, off the main lanes, in pairs or threes so they chain.
+ */
+export const DRUMS: { x: number; z: number }[] = [
+  // Square: by the tank hulk and the pickup.
+  { x: 11.3, z: 8.9 }, { x: 10.6, z: 9.4 },
+  { x: -10.9, z: 5.2 }, { x: -11.3, z: 5.9 }, { x: -11.9, z: 5.4 },
+  // Manor yard, inside the gate.
+  { x: 15.0, z: -19.0 }, { x: 15.6, z: -19.3 },
+  // East lane, against e3 and se1.
+  { x: 44.3, z: -7.4 }, { x: 14.4, z: 4.4 },
+  // South-west, by sw1 and s1.
+  { x: -15.4, z: 7.4 }, { x: -12.6, z: 12.4 }, { x: -12.0, z: 12.5 },
+];
+
 const doors: MapDoor[] = HOUSES.flatMap((h) => houseDoors(h, h.id === "church" ? 0.6 : WALL_T));
 
 export const BRENNHOLLOW: MapDef = {
@@ -533,6 +549,7 @@ export const BRENNHOLLOW: MapDef = {
   spawns: [{ x: 0, z: 4.5, yaw: 0 }],
   boxes,
   doors,
+  explosives: DRUMS,
   targets: [],
   plates: [],
   signs: [

@@ -36,11 +36,11 @@ const POST = {
   vignette: 0.38,
   /** Film grain amplitude; re-seeded at GRAIN_HZ (per-frame noise reads as TV static at 120+ Hz). */
   grain: 0.014,
-  chromaticAberration: 0.0035,
+  chromaticAberration: 0.0015,
   /** Contrast-adaptive sharpening (0..~0.25; CAS's "sharpness" mapped to its weight). */
   sharpen: 0.1,
   /** Extra sharpening per unit of resolution lost to dynamic resolution (upscale blur). */
-  sharpenUpscale: 0.3,
+  sharpenUpscale: 0.2,
   shafts: 0.3,
   /** Screen-space contact-shadow reach toward the sun (m). */
   contactLength: 0.6,

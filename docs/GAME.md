@@ -39,10 +39,10 @@ There are three difficulties: **Recruit**, **Regular** (the intended experience)
 
 | Map | Where it is | Modes |
 | --- | --- | --- |
+| **Brennhollow** (main map) | Shelled hillside village with a statue square and a burning manor | Survival · co-op · default |
 | **Dustfall Outpost** | Walled farm outpost under grey skies, with a watchtower and a container stack | Survival · co-op |
 | **Cinder Flats Refinery** | Desert oil-field yard: tank farm, pump jacks, long lanes, low cover | Survival |
 | **Saltpan Gantry** | Gravel works under a rusted gantry. Take the conveyor ramp for the high ground | Survival · co-op |
-| **Brennhollow** | Shelled hillside village with a statue square and a burning manor | Survival · co-op |
 | **Morro Azul** | Hillside favela with five-storey houses, rooftop fights and narrow alleys | Survival · co-op |
 | **Iron Crossing** | Truss bridge over the Vellen gorge, with the town of Brask and a bridgehead | Mission |
 | **Greywater Depot** | Wired supply depot in a misty valley at night | Mission (stealth) |

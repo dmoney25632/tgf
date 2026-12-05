@@ -398,12 +398,12 @@ export class MissionGameMode implements GameMode, CoopMode {
     return null;
   }
 
-  onExplosion(at: THREE.Vector3) {
+  onExplosion(at: THREE.Vector3, selfScale = 1) {
     this.stealth?.noise("explosion", at.x, at.y, at.z);
     if (this.coop?.onExplosion(at)) return; // co-op clients: the host resolves grenade damage
     this.agents.explode(at, GRENADE.radius, GRENADE.maxDamage);
     this.helis.explode(at, GRENADE.radius, GRENADE.maxDamage);
-    this.selfBlast(at, GRENADE.radius, GRENADE.maxDamage * GRENADE.selfDamage);
+    this.selfBlast(at, GRENADE.radius, GRENADE.maxDamage * GRENADE.selfDamage * selfScale);
   }
 
   debug(out: Record<string, string | number>) {

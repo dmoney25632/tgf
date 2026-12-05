@@ -10,6 +10,7 @@ import { CollisionWorld } from "../src/game/world/Collision";
 import { NavGrid } from "../src/game/ai/NavGrid";
 import type { MapDef } from "../src/game/world/MapLoader";
 import { CINDER_FLATS } from "../src/game/world/maps/cinderFlats";
+import { MAIN_MAP_ID } from "../src/game/world/maps/catalog";
 import { MAPS, SURVIVAL_MAPS } from "../src/game/world/maps/registry";
 
 export function navFor(map: MapDef) {
@@ -24,7 +25,8 @@ export function navFor(map: MapDef) {
 }
 
 test("map registry lists every survival map with a layout", () => {
-  assert.deepEqual(SURVIVAL_MAPS.map((m) => m.id), ["dustfall-outpost", "cinder-flats", "saltpan-gantry", "brennhollow", "morro-azul"]);
+  assert.deepEqual(SURVIVAL_MAPS.map((m) => m.id), ["brennhollow", "dustfall-outpost", "cinder-flats", "saltpan-gantry", "morro-azul"]);
+  assert.equal(SURVIVAL_MAPS[0].id, MAIN_MAP_ID, "the main map is listed first, so it is the default");
   for (const m of SURVIVAL_MAPS) assert.ok(m.def.survival, `${m.id} has a survival layout`);
   assert.equal(new Set(MAPS.map((m) => m.id)).size, MAPS.length, "ids are unique");
 });

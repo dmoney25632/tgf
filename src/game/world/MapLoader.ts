@@ -21,6 +21,7 @@ import { MapLighting } from "./lighting/MapLighting";
 import { setActiveBlobs, releaseActiveBlobs, BlobShadows } from "../render/BlobShadows";
 import { installFlashLights, uninstallFlashLights } from "../render/FlashLights";
 import { DoorSystem, type MapDoor } from "./interaction/doors";
+import type { MapExplosive } from "./interaction/explosives";
 import { bootProfiler } from "../core/bootProfile";
 
 /**
@@ -116,6 +117,8 @@ export type MapDef = {
   nav?: { minX: number; minZ: number; width: number; depth: number };
   /** Hinged doors the player (and AI) can open: see world/interaction/doors. */
   doors?: MapDoor[];
+  /** Explosive fuel drums (solo only): see world/interaction/explosives. */
+  explosives?: MapExplosive[];
   /**
    * Mantle / vault limits: `disabled` turns them off, `maxY` caps the end
    * height, `bound` the |x|/|z| of the end point (default: size / 2 − 1).

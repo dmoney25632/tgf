@@ -19,6 +19,7 @@ import { OPERATORS } from "@/game/survival/config";
 import { LoadingScreen } from "./loading-screen";
 import { useGamepadNav, useInputDevice } from "./gamepad";
 import { getMission } from "@/game/missions/campaign";
+import { MAIN_MAP_ID, mapInfo } from "@/game/world/maps/catalog";
 
 // Screens the lobby doesn't show are split out of the /play bundle and fetched
 // on demand (co-op pulls in the realtime client). Each is warmed before it can
@@ -238,7 +239,8 @@ export function GameView({ callsign, choice, onAgain, onLobby, extras }: { calls
   const [lockError, setLockError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<GameSettings | null>(null);
-  const [mapName, setMapName] = useState(choice.mode === "survival" ? "Dustfall Outpost" : "Kestrel Yard");
+  // The catalog name up front, so the loading screen never flashes another map's title.
+  const [mapName, setMapName] = useState(choice.mode === "survival" ? (mapInfo(choice.map)?.name ?? mapInfo(MAIN_MAP_ID)!.name) : "Kestrel Yard");
   const [shopOpen, setShopOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [summary, setSummary] = useState<MatchSummary | null>(null);
@@ -249,7 +251,7 @@ export function GameView({ callsign, choice, onAgain, onLobby, extras }: { calls
   const objective = extras?.briefing
     ? extras.briefing
     : survival
-    ? "Hold the compound against escalating waves. Armories and ammo crates open between waves; squadmates revive you if you go down."
+    ? `${(mapInfo(choice.map) ?? mapInfo(MAIN_MAP_ID))?.objective ?? "Hold the line against escalating waves."} Armories and ammo crates open between waves; squadmates revive you if you go down.`
     : `Operator ${callsign}. Zero your weapons on pop-up targets (they reset after 2.5 s) and steel plates out to 70 m.`;
 
   const onEvent = useCallback((e: EngineEvent) => {

@@ -5,6 +5,7 @@ import { Crosshair, Flag, Globe, Shield, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DIFFICULTY, type DifficultyId, type WaveTarget } from "@/game/survival/config";
 import { MAPS, SURVIVAL_MAPS, getMap } from "@/game/world/maps/registry";
+import { MAIN_MAP_ID } from "@/game/world/maps/catalog";
 import { ALL_MISSIONS, getMission } from "@/game/missions/campaign";
 import { OPERATIONS } from "@/game/missions/operations";
 import { COOP_MAPS, coopMission } from "@/game/net/ids";
@@ -81,7 +82,7 @@ export function ModePicker({
   const [surv, setSurv] = useState<Extract<PlayMode, { kind: "survival" }>>(
     value.kind === "survival" && maps.some((m) => m.id === value.map)
       ? value
-      : { kind: "survival", map: maps[0]?.id ?? "dustfall-outpost", difficulty: base?.difficulty ?? "regular", waveTarget: 10, squad: base?.squad ?? 2 },
+      : { kind: "survival", map: maps[0]?.id ?? MAIN_MAP_ID, difficulty: base?.difficulty ?? "regular", waveTarget: 10, squad: base?.squad ?? 2 },
   );
   const [miss, setMiss] = useState<Extract<PlayMode, { kind: "mission" }>>(
     value.kind === "mission" && missions.some((m) => m.id === value.missionId)

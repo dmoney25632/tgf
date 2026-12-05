@@ -325,7 +325,7 @@ export class SurvivalGameMode implements GameMode {
     this.agents.flashbang(at, FLASHBANG.radius, FLASHBANG.blind);
   }
 
-  onExplosion(at: THREE.Vector3) {
+  onExplosion(at: THREE.Vector3, selfScale = 1) {
     if (this.net?.onExplosion(at)) return; // [coop] clients: the host resolves grenade damage
     this.agents.explode(at, GRENADE.radius, GRENADE.maxDamage);
     this.helis.explode(at, GRENADE.radius, GRENADE.maxDamage);
@@ -336,7 +336,7 @@ export class SurvivalGameMode implements GameMode {
     this.tmp2.y += 0.35;
     const d = this.tmp.distanceTo(this.tmp2);
     if (d < GRENADE.radius && this.ctx.map.collision.lineOfSight(this.tmp2, this.tmp)) {
-      this.playerHit(GRENADE.maxDamage * GRENADE.selfDamage * Math.pow(1 - d / GRENADE.radius, 1.15), at);
+      this.playerHit(GRENADE.maxDamage * GRENADE.selfDamage * selfScale * Math.pow(1 - d / GRENADE.radius, 1.15), at);
     }
   }
 

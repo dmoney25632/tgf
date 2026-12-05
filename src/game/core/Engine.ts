@@ -8,10 +8,11 @@ import { PlayerController, type CameraOffsets, type MoveIntent } from "../player
 import { WeaponSystem } from "../weapons/WeaponSystem";
 import { WeaponViewmodel, type ViewmodelState } from "../weapons/WeaponViewmodel";
 import { GrenadeSystem } from "../weapons/GrenadeSystem";
+import { ExplosiveDrums } from "../world/interaction/explosives";
 import { DEFAULT_LOADOUT, FLASHBANG, GRENADE, WEAPONS, fireModeLabel, type GrenadeType, type WeaponDef, type WeaponId } from "../weapons/weapons";
 import { loadMap, type LoadedMap, type MapDef } from "../world/MapLoader";
 import { KESTREL_YARD } from "../world/maps/kestrelYard";
-import { DUSTFALL_OUTPOST } from "../world/maps/dustfallOutpost";
+import { BRENNHOLLOW } from "../world/maps/brennhollow";
 import { getMap } from "../world/maps/registry";
 import { MissionGameMode } from "../missions/MissionGameMode";
 import { getMission } from "../missions/campaign";
@@ -82,6 +83,7 @@ export class GameEngine {
   private readonly player: PlayerController;
   private readonly weapons: WeaponSystem;
   private readonly grenades: GrenadeSystem;
+  private readonly drums: ExplosiveDrums | null;
   private readonly viewmodel: WeaponViewmodel;
   private readonly effects: EffectsPool;
   private readonly shake = new CameraShake();
@@ -151,7 +153,7 @@ export class GameEngine {
     const preset = QUALITY[this.settings.quality];
     setSoldierQuality(this.settings.quality);
     const picked = opts.map ?? getMap(opts.mission ? getMission(opts.mission.missionId)?.mapId : opts.mapId);
-    const mapDef = picked && (!survival || picked.survival) ? picked : survival ? DUSTFALL_OUTPOST : KESTREL_YARD;
+    const mapDef = picked && (!survival || picked.survival) ? picked : survival ? BRENNHOLLOW : KESTREL_YARD;
     boot.step("setup");
     this.map = loadMap(this.scene, mapDef, preset);
     boot.step("map");
@@ -206,6 +208,7 @@ export class GameEngine {
       onFire: (def, hitPoint) => this.onFire(def, hitPoint),
       onImpact: (point, normal, surface, _distance, material) => {
         this.effects.impact(point, normal, surface, true, material);
+        this.drums?.shot(point);
         if (surface !== "flesh") this.sfx.impact(point, surface);
       },
       onHit: (part, dmg, killed, name, source, shotId, point) => {
@@ -252,6 +255,16 @@ export class GameEngine {
       onSmoke: (at) => this.sfx.smokePop(at, at.distanceTo(this.camera.position)),
     });
     this.grenades.smokeVolume.setQuality(this.settings.quality);
+    // Fuel drums: solo only (online co-op would need the host to own their state).
+    const online = opts.survival?.net !== undefined || !!opts.mission?.coop || !!opts.mission?.net;
+    const drums = mapDef.explosives;
+    this.drums = drums?.length && !online
+      ? new ExplosiveDrums(this.scene, this.map.collision, drums, this.effects, {
+          onExplode: (at) => this.onExplosion(at, 0.5),
+          onIgnite: (at) => this.sfx.impact(at, "metal"),
+          light: (at, intensity, ms) => flashLight(at, 0xff7a30, intensity, ms, 8),
+        })
+      : null;
 
     const ctx: EngineContext = {
       scene: this.scene,
@@ -553,6 +566,7 @@ export class GameEngine {
     this.updateFov(dt);
     this.handleMoveEvents();
     this.updateViewmodel(dt);
+    this.drums?.update(live ? dt : 0);
     this.effects.update(live ? dt : 0);
 
     this.camera.getWorldDirection(this.forward);
@@ -741,14 +755,15 @@ export class GameEngine {
     this.mode.onFlashbang?.(at);
   }
 
-  private onExplosion(at: THREE.Vector3) {
+  private onExplosion(at: THREE.Vector3, selfScale = 1) {
     this.effects.explosion(at);
     const dist = at.distanceTo(this.camera.position);
     this.sfx.explosion(at, dist);
     const near = Math.max(0, 1 - dist / 36);
     this.shake.add(0.6 * near);
     if (near > 0) this.input.rumble(near, near * 0.8, 200 + near * 250);
-    this.mode.onExplosion(at);
+    this.mode.onExplosion(at, selfScale);
+    this.drums?.blast(at);
   }
 
   private updateHud(dt: number, playing: boolean) {
@@ -828,6 +843,7 @@ export class GameEngine {
     this.mode.collectTargets(list);
     const meshes = this.map.meshes;
     for (let i = 0; i < meshes.length; i++) list.push(meshes[i]);
+    if (this.drums?.mesh.count) list.push(this.drums.mesh);
     return list;
   }
 
@@ -869,6 +885,7 @@ export class GameEngine {
     this.mode.dispose();
     this.viewmodel.dispose();
     this.grenades.dispose();
+    this.drums?.dispose();
     this.effects.dispose();
     this.map.dispose();
     this.hud.dispose();
