@@ -28,6 +28,44 @@ function blockWall(B: MeshBuilder, r: Rnd, ax: number, az: number, bx: number, b
   }
 }
 
+/**
+ * ISO container over a hidden collider. The shell is split into panels (4
+ * along, 2 high) so the per-vertex light bake has samples in the middle of
+ * each wall, not only at the corners where the posts and rails crowd it
+ * (corner-only samples read as black walls). Posts and rails stand 5 cm proud.
+ */
+function shippingContainer(B: MeshBuilder, b: MapBox, r: Rnd) {
+  const y = b.y ?? 0;
+  const alongX = b.w >= b.d;
+  const L = alongX ? b.w : b.d, D = alongX ? b.d : b.w, H = b.h;
+  const P = (u: number, v: number): [number, number] => (alongX ? [b.x + u, b.z + v] : [b.x + v, b.z + u]);
+  const box = (mat: "metal_corrugated" | "metal_painted" | "metal_dark", u: number, yy: number, v: number, lu: number, h: number, lv: number, tint: THREE.ColorRepresentation, uvOffset?: [number, number]) => {
+    const [x, z] = P(u, v);
+    B.box(mat, x, yy, z, alongX ? lu : lv, h, alongX ? lv : lu, tint, { uvOffset });
+  };
+  const body = new THREE.Color(b.color);
+  const nu = 4, nv = 2;
+  const off: [number, number] = [r() * 5, 0];
+  for (let i = 0; i < nu; i++) {
+    for (let k = 0; k < nv; k++) {
+      // Slight per-panel tone drift: sun-faded and patched sheets.
+      const t = body.clone().multiplyScalar(0.94 + r() * 0.1);
+      box("metal_corrugated", -L / 2 + (i + 0.5) * (L / nu), y + (k + 0.5) * (H / nv), 0, L / nu, H / nv, D, t, [off[0] + i * (L / nu), off[1]]);
+    }
+  }
+  const dark = body.clone().multiplyScalar(0.55);
+  const p = 0.18, o = 0.05;
+  for (const su of [-1, 1]) for (const sv of [-1, 1]) box("metal_painted", su * (L / 2 + o - p / 2), y + H / 2, sv * (D / 2 + o - p / 2), p, H + 0.02, p, dark);
+  for (const yy of [y + 0.08, y + H - 0.08]) {
+    for (const sv of [-1, 1]) box("metal_painted", 0, yy, sv * (D / 2 + o - 0.04), L - 0.1, 0.16, 0.08, dark);
+    for (const su of [-1, 1]) box("metal_painted", su * (L / 2 + o - 0.04), yy, 0, 0.08, 0.16, D - 0.1, dark);
+  }
+  // Door end: seam and four locking bars on the short face.
+  const end = r() > 0.5 ? 1 : -1;
+  box("metal_dark", end * (L / 2 + 0.015), y + H / 2, 0, 0.03, H - 0.36, 0.03, 0x3a3a38);
+  for (let i = 0; i < 4; i++) box("metal_dark", end * (L / 2 + 0.05), y + H / 2, (i - 1.5) * (D / 4.4), 0.04, H - 0.3, 0.04, 0x3a3a38);
+}
+
 /** Conical stockpile of loose material (salt, aggregate): crest, repose slopes, a dirty toe. */
 function heap(B: MeshBuilder, x: number, z: number, rx: number, rz: number, h: number, tint: number, seed: number, mat: "plaster" | "gravel" = "plaster", y0 = 0) {
   const seg = 28, rings = 7;
@@ -96,6 +134,9 @@ export function buildYard(kit: DressingKit, r: Rnd, detail: number) {
     faceDecal(B, "baseDirt", x + nz * 3, 0.55, z + nx * 3, nx, nz, 6 + r() * 4, 1.1, 0xffffff);
     groundDecal(B, "sand", x + nx * 1.1, z + nz * 1.1, nz ? 7 : 2.4, nz ? 2.4 : 7, 0, 0xd8c8a4);
   }
+
+  // ---- Shipping containers --------------------------------------------------------------
+  for (const b of boxes) if (b.tag === "container" || b.tag === "hung") shippingContainer(B, b, r);
 
   // ---- Silos --------------------------------------------------------------------------
   const roofY = (s: (typeof SILOS)[number]) => s.h + 1.5;

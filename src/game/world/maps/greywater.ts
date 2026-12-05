@@ -477,6 +477,25 @@ export function concealmentAt(x: number, z: number) {
   return c;
 }
 
+/**
+ * Fuel drums (shoot to ignite; a blast lights every drum within 4 m). Kept by
+ * the fuel and the vehicles, against something solid, off every guard's
+ * route and well clear of the insertion and the mission checkpoints. A blast
+ * is loud (the whole garrison hears it), so they work as a distraction too.
+ */
+export const DRUMS: { x: number; z: number }[] = [
+  // Fuel bowser by the south gate, chaining along to the courtyard's west corner.
+  { x: -24.5, z: 28.35 }, { x: -23.85, z: 28.6 }, { x: -20.6, z: 29.7 }, { x: -19.95, z: 30.15 },
+  // Inside the vehicle shed, against the back wall.
+  { x: -45.1, z: -5.0 }, { x: -44.4, z: -5.0 }, { x: -45.1, z: -4.3 },
+  // Generator and the fuel tanks (north-east).
+  { x: 32.5, z: -39.2 }, { x: 35.3, z: -41.9 }, { x: 36.0, z: -41.75 },
+  // Beside the parked truck by the barracks.
+  { x: 31.2, z: -26.4 }, { x: 31.25, z: -25.7 },
+  // Road checkpoint: behind the APC, out of the guards' beat.
+  { x: -8.6, z: 79.6 }, { x: -8.55, z: 80.3 },
+];
+
 // Bottom-up so the nav grid's floor pass climbs stacks in order.
 boxes.sort((a, b) => (a.y ?? 0) - (b.y ?? 0) || (a.decor ? 1 : 0) - (b.decor ? 1 : 0));
 
@@ -499,10 +518,10 @@ export const GREYWATER: MapDef = {
     fogDensity: 0.0125,
     fogColor: 0x1a2232,
     skyGround: 0x0c0e0c,
-    hemiIntensity: 0.62,
+    hemiIntensity: 0.7,
     cloudCover: 0.35,
     envIntensity: 0.22,
-    exposure: 1.32,
+    exposure: 1.36,
     grade: { saturation: 0.86, vibrance: 0.1, contrast: 0.3, gamma: 1.04, shadowTint: [0.86, 0.95, 1.12], highlightTint: [1.08, 1.0, 0.88], lift: 0.012 },
   },
   weather: { color: 0x3c4a2a, amount: 0.6 },
@@ -510,6 +529,7 @@ export const GREYWATER: MapDef = {
   spawns: [INSERT],
   nav: NAV,
   boxes,
+  explosives: DRUMS,
   targets: [],
   plates: [],
   signs: [

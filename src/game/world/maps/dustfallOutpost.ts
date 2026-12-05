@@ -105,9 +105,12 @@ for (let i = 0; i < 13; i++) {
 }
 
 // ---- Container stack (SE) with crate steps to the roof ------------------------------
-B({ x: 20, z: 18, w: 6, h: 2.6, d: 2.4, color: RUST, surface: "metal", style: "container" });
-B({ x: 20, z: 20.5, w: 6, h: 2.6, d: 2.4, color: BLUE, surface: "metal", style: "container" });
-B({ x: 21.8, z: 19.2, w: 2.4, h: 1.1, d: 4.8, y: 2.6, color: OLIVE, surface: "metal", style: "container" }); // roof cover
+// Containers are drawn by the dressing (trim kept flush so the light bake doesn't
+// read the faces as buried); the boxes are colliders + raycast proxies.
+const CONTAINER = { surface: "metal", style: "hidden", tag: "container" } as const;
+B({ x: 20, z: 18, w: 6, h: 2.6, d: 2.4, color: RUST, ...CONTAINER });
+B({ x: 20, z: 20.5, w: 6, h: 2.6, d: 2.4, color: BLUE, ...CONTAINER });
+B({ x: 21.8, z: 19.2, w: 2.4, h: 1.1, d: 4.8, y: 2.6, color: OLIVE, ...CONTAINER }); // roof cover
 const crateSteps = [0.43, 0.86, 1.29, 1.72, 2.15];
 // Crate steps (each within the 0.45 m step-up) running west of the stack.
 crateSteps.forEach((h, i) => B({ x: 11.2 + i * 1.2, z: 18.6, w: 1.2, h, d: 1.4, color: WOOD, surface: "wood", style: "crate" }));
@@ -132,7 +135,7 @@ const containers: [number, number, number, number, number][] = [
   [-10, 24, 6, 2.4, RUST],
   [8, -24, 6, 2.4, BLUE],
 ];
-for (const [x, z, w, d, color] of containers) B({ x, z, w, h: 2.6, d, color, surface: "metal", style: "container" });
+for (const [x, z, w, d, color] of containers) B({ x, z, w, h: 2.6, d, color, ...CONTAINER });
 
 // Sandbag nests behind each gate (crouch cover, 1.05 m).
 const sandbags = (x: number, z: number, along: "x" | "z", len = 4) =>
@@ -229,6 +232,27 @@ for (const [x, z, s] of [[7.5, 40, 1], [-8, -40, -1]] as const) {
   B({ x: x + 3.7 * s, z: z + 0.75 * s, w: 3.2, h: 1.05, d: 0.9, color: SANDBAG, surface: "sand", style: "sandbags", tag: "trench" });
 }
 
+/**
+ * Fuel drums (shoot to ignite, chain within 4 m). In pairs and threes against
+ * containers, the fuel tank and the patrol truck, off the gate lanes, where
+ * attackers stack up on their way to the ops building. All > 7.5 m from the
+ * player spawn and the Dry Season start/objective points on the south road.
+ */
+export const DRUMS: { x: number; z: number }[] = [
+  // North-east: south face of the olive container (the mortar cache sits behind it).
+  { x: 15.5, z: -12.35 }, { x: 16.1, z: -12.4 },
+  // North: inside face of the blue container by the north gate.
+  { x: 10.0, z: -22.35 }, { x: 10.6, z: -22.4 }, { x: 10.3, z: -21.85 },
+  // West: lee of the rust container by the west gate.
+  { x: -22.35, z: 6.3 }, { x: -22.4, z: 6.9 },
+  // South-west: north face of the rust container.
+  { x: -12.2, z: 22.35 }, { x: -11.6, z: 22.3 },
+  // South-east: against the fuel tank on saddles by the generator.
+  { x: 28.45, z: 18.3 }, { x: 28.4, z: 18.9 }, { x: 28.45, z: 20.6 },
+  // Outside the north wall: beside the patrol truck under the camo net.
+  { x: 7.85, z: -37.2 }, { x: 7.9, z: -37.8 },
+];
+
 const perches = [
   { x: -43, y: 6, z: -43 },
   { x: 43, y: 6, z: -43 },
@@ -269,6 +293,7 @@ export const DUSTFALL_OUTPOST: MapDef = {
   dressing: "dustfall",
   spawns: [{ x: 0, z: 2.5, yaw: 0 }],
   boxes,
+  explosives: DRUMS,
   targets: [],
   plates: [],
   signs: [

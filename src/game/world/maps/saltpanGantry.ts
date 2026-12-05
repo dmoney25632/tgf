@@ -153,7 +153,7 @@ for (const x of [CRANE.x0, CRANE.x1]) {
 }
 /** Container hanging from the crane's spreader, over the open lane. */
 export const HUNG = { x: 24, z: 24, y: 6.2 };
-B({ x: HUNG.x, z: HUNG.z, w: 6, h: 2.6, d: 2.4, y: HUNG.y, color: RED, surface: "metal", style: "container", tag: "hung" });
+B({ x: HUNG.x, z: HUNG.z, w: 6, h: 2.6, d: 2.4, y: HUNG.y, color: RED, surface: "metal", style: "hidden", tag: "hung" });
 
 // ---- Containers -------------------------------------------------------------------------------
 const containers: [number, number, number, number, number, number?][] = [
@@ -170,7 +170,8 @@ const containers: [number, number, number, number, number, number?][] = [
   [40, 30, 2.4, 6, TAN],
   [-8, -30, 6, 2.4, BLUE],
 ];
-for (const [x, z, w, d, color, y] of containers) B({ x, z, w, h: 2.6, d, y, color, surface: "metal", style: "container" });
+// Drawn by the dressing (saltpanGantryYard: shippingContainer) over a hidden collider.
+for (const [x, z, w, d, color, y] of containers) B({ x, z, w, h: 2.6, d, y, color, surface: "metal", style: "hidden", tag: "container" });
 
 // ---- SW: concrete bunker, pump house, haul truck, scrap -------------------------------------
 export const BUNKER = { x: -17, z: 12, w: 7, d: 5, h: 2.4, t: 0.5 };
@@ -286,6 +287,26 @@ for (const p of perches) {
   B({ x: p.x - Math.sign(p.x) * 1.6, z: p.z - Math.sign(p.z) * 1.6, w: 0.8, h: 0.9, d: 0.8, y: p.y, color: SANDBAG, surface: "sand", style: "sandbags" });
 }
 
+/**
+ * Explosive fuel drums (shoot to ignite; they chain within 4 m). In pairs and
+ * threes against cover where waves push or bunch up, all well clear of the
+ * player spawn, the tower stairs and the conveyor catwalk.
+ */
+export const DRUMS: { x: number; z: number }[] = [
+  // NE: tucked in the corner of the middle salt bay, by its dividing wall.
+  { x: 19.0, z: -29.6 }, { x: 18.9, z: -29.0 },
+  // N: west side of the lone container by the bays road.
+  { x: 8.3, z: -26.2 }, { x: 8.3, z: -25.5 },
+  // SW: against the bunker's east wall.
+  { x: -13.0, z: 13.4 }, { x: -12.95, z: 12.7 },
+  // SE: on the yard side of the container stack under the crane.
+  { x: 32.4, z: 18.8 }, { x: 33.0, z: 18.9 }, { x: 32.7, z: 18.3 },
+  // E: behind the concrete barrier on the east approach.
+  { x: 22.9, z: 6.2 }, { x: 22.95, z: 6.85 },
+  // E: north face of the conveyor tail station (the catwalk foot is on its south side).
+  { x: 39.5, z: -7.4 }, { x: 40.15, z: -7.5 },
+];
+
 export const SALTPAN_GANTRY: MapDef = {
   id: "saltpan-gantry",
   name: "Saltpan Gantry",
@@ -315,6 +336,7 @@ export const SALTPAN_GANTRY: MapDef = {
   dressing: "saltpanGantry",
   spawns: [{ x: 0, z: 8, yaw: 0 }],
   boxes,
+  explosives: DRUMS,
   targets: [],
   plates: [],
   signs: [

@@ -13,6 +13,7 @@ import { patrolTruck } from "../architecture/vehicles";
 import { chainlink, groundStrip, paintLine, railing } from "../architecture/kit";
 import { beam, ladder, tube } from "./saltpanGantryKit";
 import { clearOf, fbm2, smoothstep, type Dressing, type WorldExtra } from "./common";
+import { freightContainer } from "./kestrel";
 import {
   BLOCKS, BOOTH, BOUNDS, BRIDGE, BUNKER, CAP_LAYER, CHURCH, CRATER, CUSTOMS, FOUNTAIN, LAYER, LZ, MAST,
   PARAPET_GAPS, STEP, TOWER, TOWN_TREES, TRAIN, WRECKS, YARD,
@@ -142,12 +143,9 @@ export const ironCrossing: Dressing = (kit) => {
   B.box("asphalt", (BRIDGE.road[0] + BRIDGE.road[1]) / 2 + 0.3, top + 0.02, zc, BRIDGE.road[1] - BRIDGE.road[0] - 0.6, 0.04, len + pad * 2, ASPHALT, { group: "decor", noAo: true });
   B.box("gravel", (BRIDGE.rail[0] + BRIDGE.rail[1]) / 2 - 0.3, top + 0.06, zc, BRIDGE.rail[1] - BRIDGE.rail[0] - 0.6, 0.12, len + pad * 2, 0x9a948a, { group: "decor", noAo: true });
   paintLine(B, -3.5, south + pad, -3.5, north - pad, 0, 0.12, 3, 3, () => top, 31, 0xd6d2c4, "decor", 0.045);
-  // Rails and sleepers along the whole deck and both ramps.
-  const railEnd = south + pad + 11 * STEP, railStart = north - pad - 11 * STEP;
+  // Rails and sleepers along the whole deck.
   for (const off of [-0.72, 0.72]) B.box("metal_dark", BRIDGE.track + off, top + 0.2, zc, 0.08, 0.14, len + pad * 2, 0x6a625a, { group: "decor" });
   for (let z = north - pad + 0.3; z < south + pad; z += 0.65) B.box("wood", BRIDGE.track, top + 0.13, z, 2.5, 0.12, 0.22, 0x7a6a58, { group: "decor", rot90: true });
-  void railEnd;
-  void railStart;
   // Substructure: box girder below the slab, down below the catwalk level.
   B.box("concrete_dirty", 0, (top - LAYER) / 2 - 1.2, zc, core * 2, top - LAYER + 2.4, len, 0xb8b2a6, { group: "decor" });
   // Catwalk gratings (steel, at y = 0) and their outer rails.
@@ -367,6 +365,7 @@ export const ironCrossing: Dressing = (kit) => {
     cap.dispose();
     ladder(B, t.x - 1.95, t.z - 1, 0, t.perch, -1, 0, 0x4a4e4c);
   }
+  for (const b of boxes) if (b.tag === "container") freightContainer(B, b, r);
   patrolTruck(B, 4.5, -91.5, Math.PI / 2, "decor", 0x6a6e58);
   patrolTruck(B, -28, 68, 0, "decor", 0x8a8a7a);
   patrolTruck(B, 30, 69, Math.PI / 2, "decor", 0x6a6e58);
@@ -511,10 +510,11 @@ function wagon(B: MeshBuilder, x: number, y: number, z: number, len: number, der
   const roll = derailed ? -0.11 : 0;
   const yaw = derailed ? 0.05 : 0;
   const m = new THREE.Matrix4();
+  const unit = new THREE.BoxGeometry(1, 1, 1);
   const put = (mat: "metal_corrugated" | "metal_dark" | "metal_rust" | "metal_painted", lx: number, ly: number, lz: number, w: number, h: number, d: number, tint: number) => {
     m.makeRotationY(yaw).multiply(new THREE.Matrix4().makeRotationZ(roll)).setPosition(x, y, z);
     m.multiply(new THREE.Matrix4().makeTranslation(lx, ly, lz)).multiply(new THREE.Matrix4().makeScale(w, h, d));
-    B.add(new THREE.BoxGeometry(1, 1, 1), m, mat, tint, { group: "decor" });
+    B.add(unit, m, mat, tint, { group: "decor" });
   };
   const body = [0x8a4a38, 0x6a5a48, 0x5a6a70][Math.floor(r() * 3)];
   put("metal_corrugated", 0, 2.25, 0, 2.9, 2.8, len - 0.6, body);
@@ -524,6 +524,7 @@ function wagon(B: MeshBuilder, x: number, y: number, z: number, len: number, der
     put("metal_dark", 0, 0.45, s * (len / 2 - 2), 2.2, 0.5, 2.6, 0x1e1d1c);
     put("metal_rust", s * 1.46, 2.1, 0, 0.05, 2.2, 1.8, 0x5a3a2c); // sliding door
   }
+  unit.dispose();
 }
 
 /** The church on the square: nave, pitched roof, tower with a spire. */
@@ -593,12 +594,12 @@ function river(anisotropy: number): WorldExtra {
   mesh.position.y = RIVER_Y;
   mesh.receiveShadow = true;
   mesh.name = "river";
-  const clock = new THREE.Clock();
+  const t0 = performance.now();
   return {
     object: mesh,
     triangles: 90 * 4 * 2,
     update() {
-      normal.offset.x = (clock.getElapsedTime() * 0.02) % 1;
+      normal.offset.x = (((performance.now() - t0) / 1000) * 0.02) % 1;
     },
     dispose() {
       geo.dispose();

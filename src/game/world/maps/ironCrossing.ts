@@ -307,7 +307,7 @@ for (const [x, z, w, d, c] of [
   [7, -106, 6.1, 2.5, 0x5f7a8c],
   [12.5, -96, 2.5, 6.1, OLIVE],
   [-6, -112, 6.1, 2.5, RUST],
-] as const) B({ x, z, w, d, h: 2.6, color: c, surface: "metal", style: "container" });
+] as const) B({ x, z, w, d, h: 2.6, color: c, surface: "metal", style: "hidden", tag: "container" });
 B({ x: 4.5, z: -91.5, w: 2.4, d: 6.4, h: 2.8, ...hidden("truck", "metal") });
 // Fuel tanks east of the yard.
 for (const z of [-104, -112]) B({ x: 26, z, w: 7, h: 3.2, d: 3.2, color: 0xb8b2a4, surface: "metal", style: "tank" });
@@ -331,6 +331,29 @@ export const TOWN_TREES: [number, number][] = [
   [-4.5, 106], [4.6, 132], [-46, 108], [46, 132], [-46, 70], [46, 76], [38, 106], [-34, 128],
 ];
 for (const [x, z] of TOWN_TREES) B({ x, z, w: 0.6, d: 0.6, h: 4, ...hidden("tree", "wood") });
+
+/**
+ * Fuel drums (shoot to ignite, chain within 4 m), in pairs against walls,
+ * wrecks and nests where the Front gathers or pushes: the square's east
+ * block, the parked truck on the promenade, behind both deck nests (y = the
+ * asphalt / ballast top), inside the north MG nest, against the fuel tanks
+ * and by the customs house's north-west corner, clear of its west door (the
+ * yard's flanks). Every one is more than 7.5 m from each objective,
+ * checkpoint and the insertion.
+ */
+export const DRUMS: { x: number; z: number; y?: number }[] = [
+  // Brask: the square's east block (the SQUARE_E push), and the promenade truck.
+  { x: 28.0, z: 111.5 }, { x: 28.6, z: 111.45 },
+  { x: -24.3, z: 68.4 }, { x: -24.3, z: 67.8 },
+  // Deck: behind the mid-span nest (road lane) and the north nest (rail lane ballast).
+  { x: -3.0, z: -17.1, y: BRIDGE.deck + 0.04 }, { x: -2.4, z: -17.0, y: BRIDGE.deck + 0.04 },
+  { x: 6.7, z: -51.0, y: BRIDGE.deck + 0.12 }, { x: 7.3, z: -51.25, y: BRIDGE.deck + 0.12 },
+  // North bridgehead: inside the MG nest.
+  { x: 11.2, z: -72.4 }, { x: 11.85, z: -72.7 },
+  // Customs yard flanks: the fuel tanks (east) and the customs house's west wall.
+  { x: 22.1, z: -104.4 }, { x: 22.1, z: -103.8 },
+  { x: -26.45, z: -95.3 }, { x: -26.45, z: -95.9 },
+];
 
 // Bottom-up so the nav grid's floor pass climbs stacks in order.
 boxes.sort((a, b) => (a.y ?? 0) - (b.y ?? 0) || (a.decor ? 1 : 0) - (b.decor ? 1 : 0));
@@ -362,6 +385,7 @@ export const IRON_CROSSING: MapDef = {
   spawns: [{ x: 0, z: 160, yaw: 0 }],
   nav: NAV,
   boxes,
+  explosives: DRUMS,
   targets: [],
   plates: [],
   signs: [

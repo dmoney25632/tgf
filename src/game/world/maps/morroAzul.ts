@@ -274,6 +274,35 @@ export function windowsOf(l: Lot): Win[] {
   return out;
 }
 
+/** Rooftop water tank (caixa d'água): centre, scale, and whether it sits on a brick plinth. */
+export type Tank = { x: number; z: number; size: number; raised: boolean };
+export const PLINTH = { w: 1.4, h: 0.8 };
+
+/**
+ * Water tanks on a lot's roof. Shared by the colliders and the visuals so
+ * the tanks on walkable roofs are solid. Kept clear of the stair hole (and
+ * its landing) and of the roof centre, where sniper perches stand.
+ */
+export function roofTanks(l: Lot): Tank[] {
+  const r = rnd(l.seed ^ 0x7a11);
+  const W = l.x1 - l.x0, D = l.z1 - l.z0;
+  const cx = (l.x0 + l.x1) / 2, cz = (l.z0 + l.z1) / 2;
+  const hole = l.enter ? laneRect(stairOf(l), ((l.floors - 1) % 2) as 0 | 1, 1.4) : null;
+  const out: Tank[] = [];
+  const n = 1 + (r() < 0.45 ? 1 : 0);
+  for (let i = 0; i < n; i++) {
+    const raised = r() < 0.4;
+    const size = raised ? 1.15 : 1 + r() * 0.3;
+    const x = l.x0 + 1.05 + r() * (W - 2.1), z = l.z0 + 1.05 + r() * (D - 2.1);
+    const rad = 0.75;
+    if (hole && x > hole[0] - rad && x < hole[1] + rad && z > hole[2] - rad && z < hole[3] + rad) continue;
+    if (!l.enter && Math.abs(x - cx) < 1.4 && Math.abs(z - cz) < 1.4) continue;
+    if (out.some((t) => Math.hypot(t.x - x, t.z - z) < 1.6)) continue;
+    out.push({ x, z, size, raised });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Colliders
 // ---------------------------------------------------------------------------
@@ -376,6 +405,13 @@ for (const l of LOTS) {
   }
   if (l.laje) {
     for (const [cx, cz] of [[l.x0, l.z0], [l.x1 - 0.3, l.z0], [l.x0, l.z1 - 0.3], [l.x1 - 0.3, l.z1 - 0.3]]) R(cx, cx + 0.3, cz, cz + 0.3, H, H + 2.4, hidden("column"));
+  }
+  // Walkable roof: its water tanks are solid cover.
+  for (const t of roofTanks(l)) {
+    const base = H + (t.raised ? PLINTH.h : 0);
+    if (t.raised) R(t.x - PLINTH.w / 2, t.x + PLINTH.w / 2, t.z - PLINTH.w / 2, t.z + PLINTH.w / 2, H, base, hidden("tankplinth"));
+    const h = 0.55 * t.size;
+    R(t.x - h, t.x + h, t.z - h, t.z + h, base, base + 1.03 * t.size, hidden("tank", "metal"));
   }
 }
 
@@ -501,6 +537,27 @@ const enemySpawns = [
   { x: -60, z: -E }, { x: 60, z: E }, { x: -E, z: 59 }, { x: E, z: -59 },
 ];
 
+/**
+ * Fuel drums (shoot to ignite, chain in blasts). In pairs or threes against
+ * wrecks, the kiosk and walls, off the lanes and alley mouths. One pair sits
+ * on the roof terrace of the enterable house overlooking the north road,
+ * where rooftop fights gather (y is the roof, not the street below).
+ */
+export const DRUMS: { x: number; z: number; y?: number }[] = [
+  // Plaza: behind the kiosk.
+  { x: 9.0, z: -9.75 }, { x: 9.7, z: -9.8 },
+  // North road: at the tail of the pickup.
+  { x: 2.4, z: -41.3 }, { x: 3.1, z: -41.25 },
+  // West street: at the sedan's west end.
+  { x: -40.75, z: 1.4 }, { x: -40.8, z: 2.1 },
+  // East street: at the pickup's east end.
+  { x: 48.7, z: -2.4 }, { x: 48.75, z: -1.7 }, { x: 49.35, z: -2.05 },
+  // Futsal court: the south-east corner, by the side gap.
+  { x: 27.3, z: 26.8 }, { x: 26.6, z: 26.85 },
+  // Roof terrace over the north road.
+  { x: -5.75, z: -15.15, y: 8.7 }, { x: -5.8, z: -15.85, y: 8.7 },
+];
+
 /** Shop-sign texts (all invented). */
 export const SHOP_SIGNS = ["MERCADINHO SOL", "BAR DO TIÃO", "AÇAÍ & CIA", "CONSERTOS", "SALÃO DA NEIDE", "LANCHES 24H", "MATERIAL DE OBRA", "FARMÁCIA", "OFICINA", "PADARIA ESTRELA"];
 
@@ -530,6 +587,7 @@ export const MORRO_AZUL: MapDef = {
   dressing: "morroAzul",
   spawns: [{ x: 0, z: 3, yaw: 0 }],
   boxes,
+  explosives: DRUMS,
   targets: [],
   plates: [],
   signs: stations.map((s) => ({ x: s.x, y: 2.2, z: s.z + 0.5, text: "ARMORY [F]" })),

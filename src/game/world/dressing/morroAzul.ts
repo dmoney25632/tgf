@@ -3,17 +3,17 @@ import { attachGrime, finishGrime, grimeOf, holeRects } from "../architecture/gr
 import { attachArchKit, finishArchKit, KIT_SIZE, type ArchKitLayer } from "../architecture/archkit";
 import type { Dressing, WorldExtra } from "./common";
 import { fbm2, smoothstep, poleLine, type PoleSpot } from "./common";
-import type { MeshBuilder } from "../MeshBuilder";
-import { clutterGroup } from "../MeshBuilder";
+import { MeshBuilder, clutterGroup } from "../MeshBuilder";
 import { facades } from "../architecture/Building";
 import { Frame, acUnit, awning, cable, chainlink, dish, downpipe, groundStrip, paintLine, rod, railing, wall, wallDecal, type Tint } from "../architecture/kit";
 import { burntCar, litter, rubblePile } from "../architecture/debris";
 import { palms, type PalmPlacement } from "../Palms";
 import { qualityName, worldDetail } from "../quality";
 import {
-  BOUND, COURT, HALF, KIOSK, LOTS, PLAZA, POLES, ROADS_X, ROADS_Z, SHELTER, SHOP_SIGNS, TREES, WALL_T, WRECKS,
-  doorsOf, rnd, sideLength, stairOf, laneRect, windowsOf, type Lot, type Side,
+  BOUND, COURT, HALF, KIOSK, LOTS, PLAZA, PLINTH, POLES, ROADS_X, ROADS_Z, SHELTER, SHOP_SIGNS, TREES, WALL_T, WRECKS,
+  doorsOf, rnd, roofTanks, sideLength, windowsOf, type Lot, type Side,
 } from "../maps/morroAzul";
+import { renderLayer, renderMaterial } from "./morroAzulTextures";
 
 /**
  * Morro Azul set dressing: hillside terrain packed with more houses, the
@@ -266,14 +266,45 @@ function atlasExtra(quads: Quad[], canvas: HTMLCanvasElement, anisotropy: number
 // Small pieces
 // ---------------------------------------------------------------------------
 
+// Unit pieces shared by every placement (scaled by a matrix; no per-call geometry).
+const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+/** Unit box without its top and bottom faces: bars and balusters end in a sill or rail. */
+const UNIT_BAR = (() => {
+  const g = new THREE.BoxGeometry(1, 1, 1);
+  const idx = Array.from(g.index!.array);
+  g.setIndex([...idx.slice(0, 12), ...idx.slice(24)]);
+  const out = g.toNonIndexed();
+  g.dispose();
+  return out;
+})();
+/** Unit quad facing +z (backdrop window holes: only the face toward the map is ever seen). */
+const UNIT_QUAD = new THREE.PlaneGeometry(1, 1).toNonIndexed();
+// Water tanks: 12 sides on the playable roofs, 7 on the backdrop (no hidden bottoms there).
+const TANK_BODY = new THREE.CylinderGeometry(0.62, 0.5, 0.85, 12).toNonIndexed();
+const TANK_LID = new THREE.CylinderGeometry(0.2, 0.66, 0.18, 12).toNonIndexed();
+const FAR_BODY = new THREE.CylinderGeometry(0.62, 0.5, 0.85, 7, 1, true).toNonIndexed();
+const FAR_LID = new THREE.ConeGeometry(0.66, 0.2, 7, 1, true).toNonIndexed();
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _p = new THREE.Vector3();
+const _s = new THREE.Vector3();
+const _Y = new THREE.Vector3(0, 1, 0);
+const place = (x: number, y: number, z: number, sx: number, sy: number, sz: number, rotY = 0) => _m.compose(_p.set(x, y, z), _q.setFromAxisAngle(_Y, rotY), _s.set(sx, sy, sz));
+
+/**
+ * A box added straight to the merge, skipping the light-bake face
+ * subdivision: for long thin trims (slab edges, parapet caps) that would
+ * otherwise be cut into dozens of slivers for no visible gain.
+ */
+function trim(B: MeshBuilder, mat: Parameters<MeshBuilder["box"]>[0], x: number, y: number, z: number, w: number, h: number, d: number, tint: Tint, rotY = 0, group = "decor") {
+  B.add(UNIT_BOX, place(x, y, z, w, h, d, rotY), mat, tint, { group });
+}
+
 /** Blue fibreglass water tank with a lid (the skyline's signature shape). */
 function caixa(B: MeshBuilder, x: number, y: number, z: number, size: number, tint: Tint, group: string) {
-  const body = new THREE.CylinderGeometry(0.62 * size, 0.5 * size, 0.85 * size, 12);
-  B.add(body, new THREE.Matrix4().makeTranslation(x, y + 0.425 * size, z), "plain", tint, { group, uv: "keep" });
-  body.dispose();
-  const lid = new THREE.CylinderGeometry(0.2 * size, 0.66 * size, 0.18 * size, 12);
-  B.add(lid, new THREE.Matrix4().makeTranslation(x, y + 0.94 * size, z), "plain", tint, { group, uv: "keep" });
-  lid.dispose();
+  const far = group.startsWith("far");
+  B.add(far ? FAR_BODY : TANK_BODY, place(x, y + 0.425 * size, z, size, size, size), "plain", tint, { group, uv: "keep" });
+  B.add(far ? FAR_LID : TANK_LID, place(x, y + (far ? 0.95 : 0.94) * size, z, size, size, size), "plain", tint, { group, uv: "keep" });
 }
 
 /** Laundry line between two points with a few hanging clothes. */
@@ -304,14 +335,14 @@ const BRICK_TINTS = [0xf2d8c8, 0xe8c8b4, 0xf8e4d6, 0xdcb8a2];
 // Houses
 // ---------------------------------------------------------------------------
 
-type Ctx = { B: MeshBuilder; quads: Quad[]; atlas: ReturnType<typeof makeAtlas>["rects"]; high: boolean; K: ArchKitLayer | null };
+type Ctx = { B: MeshBuilder; /** Painted-render layer (own material). */ P: MeshBuilder; quads: Quad[]; atlas: ReturnType<typeof makeAtlas>["rects"]; high: boolean; K: ArchKitLayer | null };
 
 // Kit stone sill / lintel lengths (art/blender/archkit/ak_pieces.py): scaled to each opening.
 const SILL_L = KIT_SIZE.window.w + 0.24;
 const LINTEL_L = KIT_SIZE.window.w + 0.3;
 
 function house(ctx: Ctx, l: Lot) {
-  const { B, quads, atlas, K } = ctx;
+  const { B, P, quads, atlas, K } = ctx;
   // Boxes the kit replaces go to its hidden fallback group (shown again on Low or a failed load).
   const kg = K ? K.fallback() : undefined;
   const r = rnd(l.seed ^ 0x5bd1);
@@ -345,25 +376,27 @@ function house(ctx: Ctx, l: Lot) {
       if (l.enter) {
         // Real openings.
         const openings = sideOps.filter((o) => o.y >= y0 - 0.01 && o.y < y1).map((o) => ({ u: o.u - u0, y: o.y - y0, w: o.w, h: o.h }));
-        wall(B, frameAt(f, u0, y0), { length: u1 - u0, height: y1 - y0, thickness: T, openings }, band.mat, band.tint, { group: "solid", uvOffset: [r() * 4, r() * 4] });
+        wall(band.mat === "plaster" ? P : B, frameAt(f, u0, y0), { length: u1 - u0, height: y1 - y0, thickness: T, openings }, band.mat, band.tint, { group: "solid", uvOffset: [r() * 4, r() * 4] });
       } else {
         // Solid house: a slab of wall; windows are drawn on it.
         const mid = f.at((u0 + u1) / 2, (y0 + y1) / 2, -T / 2);
-        B.box(band.mat, mid.x, mid.y, mid.z, u1 - u0, y1 - y0, T, band.tint, { rotY: f.rotY, group: "solid", uvOffset: [r() * 4, r() * 4] });
+        (band.mat === "plaster" ? P : B).box(band.mat, mid.x, mid.y, mid.z, u1 - u0, y1 - y0, T, band.tint, { rotY: f.rotY, group: "solid", uvOffset: [r() * 4, r() * 4] });
       }
     }
     // Parapet (or nothing on an unfinished laje).
     if (!l.laje) {
       const mat = l.brickFrom < l.floors ? "brick" : "plaster";
       const mid = f.at((u0 + u1) / 2, H + 0.5, -T / 2);
-      B.box(mat, mid.x, mid.y, mid.z, u1 - u0, 1.0, T, mat === "brick" ? brickTint : paint, { rotY: f.rotY, group: "solid" });
+      (mat === "plaster" ? P : B).box(mat, mid.x, mid.y, mid.z, u1 - u0, 1.0, T, mat === "brick" ? brickTint : paint, { rotY: f.rotY, group: "solid" });
+      // Solid houses have no parapet collider: keep it bullet-proof for the snipers on these roofs.
+      if (mat === "plaster" && !l.enter) B.add(UNIT_BOX, place(mid.x, mid.y, mid.z, u1 - u0, 1.0, T, f.rotY), "concrete", 0xffffff, { group: "proxy:concrete" });
       const cap = f.at((u0 + u1) / 2, H + 1.03, -T / 2);
-      B.box("concrete", cap.x, cap.y, cap.z, u1 - u0 + 0.04, 0.06, T + 0.06, 0xbab6aa, { rotY: f.rotY });
+      trim(B, "concrete", cap.x, cap.y, cap.z, u1 - u0 + 0.04, 0.06, T + 0.06, 0xbab6aa, f.rotY);
     }
     // Slab edges proud of the wall at every level.
     for (let k = 1; k <= l.floors; k++) {
       const p = f.at(L / 2, k * l.fh - 0.1, 0.04);
-      B.box("concrete", p.x, p.y, p.z, L + 0.1, 0.22, 0.1, 0xb4b0a4, { rotY: f.rotY });
+      trim(B, "concrete", p.x, p.y, p.z, L + 0.1, 0.22, 0.1, 0xb4b0a4, f.rotY);
     }
     // Plinth / grime band.
     wallDecal(B, f, "baseDirt", L / 2, 0.7, L, 1.4, 0xffffff, 0.02);
@@ -398,9 +431,13 @@ function house(ctx: Ctx, l: Lot) {
       }
       // Burglar bars on the low floors.
       if ((fl <= 1 && r() < 0.75) || r() < 0.25) {
-        const n = Math.max(3, Math.round(w.w / 0.16));
+        const n = Math.max(3, Math.round(w.w / 0.19));
         const g = ctx.high ? "decor" : clutterGroup(f.at(w.u, 0).x, f.at(w.u, 0).z);
-        for (let i = 1; i < n; i++) fbox(B, f, "metal_dark", w.u - w.w / 2 + (w.w * i) / n, w.y + w.h / 2, 0.03, 0.025, w.h, 0.025, frameTint, { group: g });
+        for (let i = 1; i < n; i++) {
+          // Open-ended bars: their ends die into the sill and lintel.
+          const p = f.at(w.u - w.w / 2 + (w.w * i) / n, w.y + w.h / 2, 0.03);
+          B.add(UNIT_BAR, place(p.x, p.y, p.z, 0.025, w.h, 0.025, f.rotY), "metal_dark", frameTint, { group: g });
+        }
         fbox(B, f, "metal_dark", w.u, w.y + w.h * 0.5, 0.03, w.w, 0.03, 0.03, frameTint, { group: g });
       }
       // Wall AC or a small balcony on upper floors.
@@ -408,7 +445,7 @@ function house(ctx: Ctx, l: Lot) {
       else if (fl >= 1 && !l.enter && r() < 0.18) {
         const base = fl * l.fh;
         fbox(B, f, "concrete", w.u, base - 0.06, 0.45, w.w + 1.0, 0.12, 0.9, 0xbcb8ac);
-        railing(B, f.at(w.u - w.w / 2 - 0.5, base, 0.88), f.at(w.u + w.w / 2 + 0.5, base, 0.88), 0.95, 0x3a3a38, 0.12, clutterGroup(f.at(w.u, 0).x, f.at(w.u, 0).z));
+        railing(B, f.at(w.u - w.w / 2 - 0.5, base, 0.88), f.at(w.u + w.w / 2 + 0.5, base, 0.88), 0.95, 0x3a3a38, 0.16, clutterGroup(f.at(w.u, 0).x, f.at(w.u, 0).z));
       }
     }
 
@@ -476,22 +513,15 @@ function house(ctx: Ctx, l: Lot) {
   if (!l.enter) B.box("concrete", cx, H - 0.1, cz, W - 0.02, 0.2, D - 0.02, 0xa8a49a, { group: "solid" });
   // Rooftop life.
   const g = clutterGroup(cx, cz);
-  const tanks = 1 + (r() < 0.45 ? 1 : 0);
   const tankBlue = [0x3a6fb8, 0x4a82c8, 0x2f5f9a, 0x5a8fd0];
-  for (let i = 0; i < tanks; i++) {
-    const tx = l.x0 + 1.0 + r() * (W - 2), tz = l.z0 + 1.0 + r() * (D - 2);
-    if (l.enter) {
-      // Keep the stair hole clear.
-      const st = stairOf(l);
-      const [hx0, hx1, hz0, hz1] = laneRect(st, ((l.floors - 1) % 2) as 0 | 1, 0.8);
-      if (tx > hx0 - 0.8 && tx < hx1 + 0.8 && tz > hz0 - 0.8 && tz < hz1 + 0.8) continue;
-    }
-    const raised = r() < 0.4;
-    if (raised) {
+  // Same placement as the map's colliders (solid cover on the walkable roofs).
+  for (const t of roofTanks(l)) {
+    const tint = r() < 0.85 ? tankBlue[Math.floor(r() * 4)] : 0x9a9a92;
+    if (t.raised) {
       // On a little brick plinth.
-      B.box("brick", tx, H + 0.4, tz, 1.4, 0.8, 1.4, brickTint);
-      caixa(B, tx, H + 0.8, tz, 1.15, tankBlue[Math.floor(r() * 4)], "decor");
-    } else caixa(B, tx, H, tz, 1 + r() * 0.3, r() < 0.8 ? tankBlue[Math.floor(r() * 4)] : 0x9a9a92, "decor");
+      B.box("brick", t.x, H + PLINTH.h / 2, t.z, PLINTH.w, PLINTH.h, PLINTH.w, brickTint);
+      caixa(B, t.x, H + PLINTH.h, t.z, t.size, tint, "decor");
+    } else caixa(B, t.x, H, t.z, t.size, tint, "decor");
   }
   if (r() < 0.45) dish(B, l.x0 + 0.6 + r() * (W - 1.2), H + (l.laje ? 0 : 0.6), l.z0 + 0.6 + r() * (D - 1.2), r() * 6.28, 0.45 + r() * 0.2, g);
   if (r() < 0.55 && W > 3 && D > 3) {
@@ -580,7 +610,8 @@ function hillsideHouses(B: MeshBuilder, quads: Quad[], atlas: ReturnType<typeof 
           const wy = top - floors * fh + f * fh + 1.5;
           const wx = toX ? jx + face * (w / 2 + 0.02) : jx + u;
           const wz = toX ? jz + u : jz + face * (dd / 2 + 0.02);
-          B.box("plain", wx, wy, wz, toX ? 0.04 : 0.9, 1.0, toX ? 0.9 : 0.04, 0x1c1e22, { group: "far" });
+          // One quad on the face toward the map (a box here cost six times the triangles).
+          B.add(UNIT_QUAD, place(wx, wy, wz, 0.9, 1.0, 1, toX ? (face > 0 ? Math.PI / 2 : -Math.PI / 2) : face > 0 ? 0 : Math.PI), "plain", 0x1c1e22, { group: "far" });
         }
       }
       if (r() < 0.55) caixa(B, jx + (r() - 0.5) * (w - 1.5), top + 0.2, jz + (r() - 0.5) * (dd - 1.5), 1.1, [0x3a6fb8, 0x4a82c8, 0x2f5f9a][Math.floor(r() * 3)], "far");
@@ -608,11 +639,14 @@ export const morroAzul: Dressing = (kit) => {
   attachGrime(B, q, "dry");
   // Modular architecture kit: stone sills and lintels, roller shutters, downpipes (not on Low).
   const K = attachArchKit(B, q);
-  const ctx: Ctx = { B, quads, atlas: atlasData.rects, high, K };
+  // Painted walls draw with the map's own render texture (one extra draw call).
+  const P = new MeshBuilder();
+  const ctx: Ctx = { B, P, quads, atlas: atlasData.rects, high, K };
   const flat = () => 0;
 
   // ---- Streets ------------------------------------------------------------------
-  const asphalt = 0xa8a8a2, concreteT = 0xc2beb4;
+  // Darker than the desert maps' sun-bleached roads: this one reads as tarmac, not sand.
+  const asphalt = 0x8c8c88, concreteT = 0xc2beb4;
   for (const [c, h] of ROADS_X) {
     const main = h > 3;
     groundStrip(B, main ? "asphalt" : "concrete_broken", c, -HALF - 2, c, HALF + 2, h * 2 + (main ? 0 : 0.4), flat, main ? asphalt : concreteT, 11 + c, "decor", 0.03);
@@ -692,7 +726,7 @@ export const morroAzul: Dressing = (kit) => {
     // Walls: low walls + chain-link on the street sides; tall mural walls on the alley sides.
     for (const b of kit.def.boxes.filter((k) => k.tag === "courtlow" || k.tag === "courtwall")) {
       const y = b.y ?? 0;
-      B.box("plaster", b.x, y + b.h / 2, b.z, b.w, b.h, b.d, b.tag === "courtwall" ? 0xe8e0cc : 0xd8d0bc, { group: "solid" });
+      P.box("plaster", b.x, y + b.h / 2, b.z, b.w, b.h, b.d, b.tag === "courtwall" ? 0xe8e0cc : 0xd8d0bc, { group: "solid" });
       B.box("concrete", b.x, y + b.h + 0.04, b.z, b.w + 0.05, 0.08, b.d + 0.05, 0xbab6aa);
       if (b.tag === "courtlow") {
         const alongX = b.w > b.d;
@@ -791,7 +825,7 @@ export const morroAzul: Dressing = (kit) => {
     palmList.push({ x, y: maHeight(x, z), z, height: 7 + r() * 5, rot: r() * 6.28, lean: (r() - 0.5) * 0.2 });
   }
   const trees: { x: number; z: number; scale: number; variant: number; rot: number }[] = [];
-  for (let i = 0; i < 900 && trees.length < 420; i++) {
+  for (let i = 0; i < 1400 && trees.length < 560; i++) {
     const x = (r() * 2 - 1) * 330, z = (r() * 2 - 1) * 330;
     const d = Math.max(Math.abs(x), Math.abs(z));
     if (d < BOUND + 10) continue;
@@ -803,6 +837,7 @@ export const morroAzul: Dressing = (kit) => {
   const extras: WorldExtra[] = [];
   extras.push(palms(palmList, kit.materials, kit.windTime));
   extras.push(atlasExtra(quads, atlasData.canvas, high ? 8 : 4));
+  extras.push(renderLayer(P, renderMaterial(kit.quality.proceduralTextureSize >= 512 ? 512 : 256, kit.quality.anisotropy)));
   extras.push(...finishGrime(B));
   extras.push(...finishArchKit(B));
 
@@ -819,9 +854,11 @@ export const morroAzul: Dressing = (kit) => {
           o.mud = 0;
           return;
         }
-        o.gravel = h > 80 ? 0.9 : 0.3 + 0.3 * n;
-        o.ground = h > 80 ? 0.4 : 0.9;
-        o.mud = 0.1;
+        // Upper slopes: earth and forest floor with rock showing through, not a bare sand cone.
+        const rock = smoothstep(90, 200, h);
+        o.gravel = 0.3 + 0.3 * n + rock * 0.25;
+        o.ground = 0.9 - rock * 0.2;
+        o.mud = 0.1 + rock * 0.15 * n;
       },
       inner: 110,
       outer: 800,

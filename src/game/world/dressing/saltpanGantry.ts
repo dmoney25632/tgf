@@ -115,7 +115,8 @@ export const saltpanGantry: Dressing = (kit) => {
   const detail = worldDetail(name);
   const spawns = def.survival?.enemySpawns ?? [];
   const nearSpawn = (x: number, z: number, m: number) => spawns.some((s) => Math.hypot(s.x - x, s.z - z) < m) || Math.hypot(x - def.spawns[0].x, z - def.spawns[0].z) < m;
-  const free = (x: number, z: number, m = 0.3) => clearOf(boxes, x, z, m);
+  const drums = def.explosives ?? [];
+  const free = (x: number, z: number, m = 0.3) => clearOf(boxes, x, z, m) && drums.every((d) => Math.hypot(d.x - x, d.z - z) > 0.45 + m);
   const extras: WorldExtra[] = [];
   const grime = attachGrime(B, qualityName(quality), "dry");
 

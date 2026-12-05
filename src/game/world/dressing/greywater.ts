@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { attachArchKit, finishArchKit } from "../architecture/archkit";
 import { attachGrime, finishGrime } from "../architecture/grime";
 import { rng, type BushPlacement, type TreePlacement } from "../Foliage";
@@ -20,7 +21,6 @@ import {
 const PLASTER = 0xb8b0a0;
 const STONE = 0x8e8a80;
 const ROOF = 0x4a4c48;
-const WIN = 0xffc982;
 const RIVER_Y = -0.9;
 
 /**
@@ -38,6 +38,7 @@ export const greywater: Dressing = (kit) => {
   const name = qualityName(quality);
   const detail = worldDetail(name);
   const extras: WorldExtra[] = [];
+  const panes: Pane[] = [];
   attachGrime(B, qualityName(quality), "wet");
   // Modular architecture kit: building() swaps its window / door / balcony boxes for kit units.
   attachArchKit(B, qualityName(quality));
@@ -139,10 +140,10 @@ export const greywater: Dressing = (kit) => {
   for (let x = x0 + 8; x < x1; x += 22) if (Math.abs(x) > 6) B.box("metal_painted", x, 1.5, z1 + 0.1, 0.5, 0.36, 0.02, 0xb8a040, { group: "decor", noAo: true });
 
   // ---- South gate booth, boom, sandbags -------------------------------------------------------------------
-  booth(B, GATE.booth.x, GATE.booth.z, GATE.booth.w, GATE.booth.d, GATE.booth.h, 0x7a7e70);
+  booth(B, panes, GATE.booth.x, GATE.booth.z, GATE.booth.w, GATE.booth.d, GATE.booth.h, 0x7a7e70);
   boom(B, -4.5, z1 + 0.6, 9, true);
   // ---- The vehicle checkpoint on the south road -------------------------------------------------------------
-  booth(B, CHECKPOINT.booth.x, CHECKPOINT.booth.z, CHECKPOINT.booth.w, CHECKPOINT.booth.d, CHECKPOINT.booth.h, 0x7a7e70);
+  booth(B, panes, CHECKPOINT.booth.x, CHECKPOINT.booth.z, CHECKPOINT.booth.w, CHECKPOINT.booth.d, CHECKPOINT.booth.h, 0x7a7e70);
   boom(B, -3.4, CHECKPOINT.z, 6.8, false);
   apc(B, CHECKPOINT.apc.x, CHECKPOINT.apc.z, 0, 0x545a44);
   floodMast(B, CHECKPOINT.lamp.x, CHECKPOINT.lamp.z, 5, Math.PI);
@@ -161,7 +162,8 @@ export const greywater: Dressing = (kit) => {
     B.box("metal_corrugated", (s.x0 + s.x1) / 2, s.h + 0.1, cz, s.x1 - s.x0 + 0.8, 0.12, s.z1 - s.z0 + 0.8, ROOF, { group: "decor", rotZ: -0.04 });
     // Work bench, drums, a tyre stack inside the shed.
     B.boxFeet("wood", s.x0 + 1.0, 0, cz + 3, 1.0, 0.9, 3.0, 0x6a5a48, { group: "decor" });
-    for (let i = 0; i < 5; i++) drum(B, s.x0 + 0.9 + (i % 2) * 0.7, s.z0 + 1.0 + Math.floor(i / 2) * 0.7, i % 3 === 0 ? 0x2f4a3a : 0x7a2a22);
+    // The first three slots of the stack are live fuel drums (maps DRUMS); the rest are empty oil drums.
+    for (let i = 3; i < 5; i++) drum(B, s.x0 + 0.9 + (i % 2) * 0.7, s.z0 + 1.0 + Math.floor(i / 2) * 0.7, i === 3 ? 0x2f4a3a : 0x3a4048);
   }
   for (const p of PARKED) {
     if (p.kind === "truck") patrolTruck(B, p.x, p.z, p.yaw === 0 ? Math.PI / 2 : 0, "decor", 0x5e6450);
@@ -173,9 +175,9 @@ export const greywater: Dressing = (kit) => {
   {
     const b = BARRACKS;
     building(B, props, { x: (b.x0 + b.x1) / 2, z: (b.z0 + b.z1) / 2, w: b.x1 - b.x0, d: b.z1 - b.z0, floors: 1, floorH: b.h, seed: 303, tint: 0x9a9a8a, damage: 0.05, front: 3, detail: true, glazed: true });
-    // Lit windows along the west and south sides.
-    for (let z = b.z0 + 2.5; z < b.z1 - 1; z += 4) if (Math.abs(z) > 1.5) glowPane(B, b.x0 - 0.03, 2.0, z, 0.02, 0.9, 1.2, r() < 0.7 ? WIN : 0x3a3428);
-    for (let x = b.x0 + 3; x < b.x1 - 1; x += 4) glowPane(B, x, 2.0, b.z1 + 0.03, 1.2, 0.9, 0.02, r() < 0.6 ? WIN : 0x3a3428);
+    // Lit windows along the west and south sides (no frames: building() glazes the walls with the kit).
+    for (let z = b.z0 + 2.5; z < b.z1 - 1; z += 4) if (Math.abs(z) > 1.5) glowPane(B, panes, b.x0 - 0.03, 2.0, z, 0.02, 0.9, 1.2, r() < 0.7, false);
+    for (let x = b.x0 + 3; x < b.x1 - 1; x += 4) glowPane(B, panes, x, 2.0, b.z1 + 0.03, 1.2, 0.9, 0.02, r() < 0.6, false);
     lamp(B, b.x0 - 0.6, 3.2, 0);
   }
   {
@@ -198,7 +200,7 @@ export const greywater: Dressing = (kit) => {
   lamp(B, -32, 3.8, 3);
 
   // ---- The command house ---------------------------------------------------------------------------------------
-  commandHouse(B, boxes, r);
+  commandHouse(B, panes, boxes, r);
 
   // ---- Ruined farmhouse --------------------------------------------------------------------------------------------
   {
@@ -220,7 +222,18 @@ export const greywater: Dressing = (kit) => {
   }
 
   // ---- Interior lamps and outdoor lights ---------------------------------------------------------------------------
-  for (const l of LIGHTS) if (l.real) kit.addLamp?.(v(l.x, l.y - 0.3, l.z), l.color, l.i * 6, l.r * 1.25);
+  // Point lights fall off with the square of distance, so tall masts need far more output to light the
+  // ground than a lamp over a door. The pool budget is small (2-4 lights), so every lamp also gets a
+  // painted ground pool (lightPools) that reads at any quality and matches the stealth light map.
+  for (const l of LIGHTS) {
+    if (!l.real) continue;
+    const y = l.y - 0.3;
+    const out = l.indoor ? l.i * 16 : l.i * Math.max(8, y * y * 1.1);
+    kit.addLamp?.(v(l.x, y, l.z), l.color, out, l.r * 1.4);
+  }
+  extras.push(lightPools());
+  // Ceiling lamps for the command house rooms (the lights had no fixture).
+  for (const l of LIGHTS) if (l.indoor) hangingLamp(B, l.x, l.y + 0.25, l.z, l.y + (l.y > 4 ? 0.5 : 0.8));
 
   // ---- Clutter -----------------------------------------------------------------------------------------------------
   const keep = (x: number, z: number) => clearOf(boxes, x, z, 0.4) && roadDistance(x, z) > 3;
@@ -228,7 +241,8 @@ export const greywater: Dressing = (kit) => {
   debrisScatter(B, 20, -30, 12, Math.round(24 * detail.debris), 6, "decor", flat, keep);
   litter(B, 20, 0, 10, Math.round(24 * detail.debris), 7, "decor", keep);
   litter(B, 0, 70, 8, Math.round(14 * detail.debris), 8, "decor", keep);
-  for (const [x, z] of [[-20, 30], [-18.8, 30.4], [26, -18], [26, -16.8], [-4, -48], [12, -50]] as const) drum(B, x, z, 0x3a4a34);
+  // Empty oil drums (olive, so they don't read as the red fuel drums), off the patrol beats.
+  for (const [x, z] of [[26, -18.7], [26.65, -19.15], [-2.75, -50.7], [12, -51.7]] as const) drum(B, x, z, 0x3a4a34);
 
   // ---- Foliage -----------------------------------------------------------------------------------------------------
   const trees: TreePlacement[] = TREES.map(([x, z]) => ({ x, z, scale: 0.95 + r() * 0.4, variant: r() < 0.65 ? 1 : 0, rot: r() * 6 }));
@@ -257,8 +271,10 @@ export const greywater: Dressing = (kit) => {
   }
 
   // ---- Animated extras: searchlights, the patrol truck ----------------------------------------------------------------
-  extras.push(searchlights());
-  extras.push(convoy(kit));
+  const fog = def.atmosphere?.fogDensity ?? 0.0125;
+  extras.push(searchlights(fog));
+  extras.push(convoy(kit, fog));
+  extras.push(windowPanes(panes));
 
   extras.push(...finishGrime(B));
   extras.push(...finishArchKit(B));
@@ -311,13 +327,37 @@ function wirePanel(B: MeshBuilder, x: number, y: number, z: number, w: number, h
   geo.dispose();
 }
 
+/** Ceiling lamp: a cord from the ceiling, an enamel shade and the bulb under it. */
+function hangingLamp(B: MeshBuilder, x: number, y: number, z: number, ceiling: number) {
+  B.box("metal_dark", x, (ceiling + y) / 2, z, 0.02, ceiling - y, 0.02, 0x1a1a18, { group: "decor", noAo: true });
+  const shade = new THREE.CylinderGeometry(0.06, 0.24, 0.16, 12, 1, true);
+  B.add(shade, new THREE.Matrix4().makeTranslation(x, y - 0.08, z), "metal_painted", 0x3c4a40, { group: "decor", uv: "keep" });
+  shade.dispose();
+  B.box("glow", x, y - 0.17, z, 0.1, 0.06, 0.1, 0xffe0a8, { group: "decor", noAo: true });
+}
+
 function lamp(B: MeshBuilder, x: number, y: number, z: number) {
   B.box("metal_dark", x, y + 0.08, z, 0.4, 0.12, 0.3, 0x2a2a28, { group: "decor" });
   B.box("glow", x, y - 0.01, z, 0.26, 0.05, 0.18, 0xffe0a8, { group: "decor", noAo: true });
 }
 
-function glowPane(B: MeshBuilder, x: number, y: number, z: number, w: number, h: number, d: number, tint: number) {
-  B.box("glow", x, y, z, w, h, d, tint, { group: "decor", noAo: true });
+/** A window: the pane is drawn by windowPanes (lit warm or dark glass); here the frame and the sill. */
+type Pane = { x: number; y: number; z: number; w: number; h: number; d: number; lit: boolean; dim?: boolean };
+function glowPane(B: MeshBuilder, panes: Pane[], x: number, y: number, z: number, w: number, h: number, d: number, lit: boolean, frame = true) {
+  panes.push({ x, y, z, w, h, d, lit });
+  if (!frame) return;
+  const alongX = w >= d;
+  const span = alongX ? w : d;
+  // Outward normal: the pane sits 0.03 proud of the wall, on its outer face.
+  const t = 0.07, out = 0.05;
+  const fw = (len: number) => (alongX ? [len, t] : [t, len]) as [number, number];
+  const [hw, hd] = fw(span + t * 2);
+  B.box("wood", x, y + h / 2 + t / 2, z, hw, t, hd, 0x3a3128, { group: "decor" });
+  B.box("concrete", x, y - h / 2 - 0.05, z, alongX ? span + 0.24 : out * 2 + 0.1, 0.08, alongX ? out * 2 + 0.1 : span + 0.24, 0x8a857a, { group: "decor" });
+  for (const s of [-1, 1]) {
+    const o = s * (span / 2 + t / 2);
+    B.box("wood", x + (alongX ? o : 0), y, z + (alongX ? 0 : o), t, h, t, 0x3a3128, { group: "decor" });
+  }
 }
 
 function drum(B: MeshBuilder, x: number, z: number, tint: number) {
@@ -326,10 +366,16 @@ function drum(B: MeshBuilder, x: number, z: number, tint: number) {
   g.dispose();
 }
 
-function booth(B: MeshBuilder, x: number, z: number, w: number, d: number, h: number, tint: number) {
+function booth(B: MeshBuilder, panes: Pane[], x: number, z: number, w: number, d: number, h: number, tint: number) {
   B.boxFeet("concrete", x, 0, z, w, 1.0, d, 0x9a968a, { group: "decor" });
   for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) B.boxFeet("metal_painted", x + sx * (w / 2 - 0.08), 1.0, z + sz * (d / 2 - 0.08), 0.16, h - 1.2, 0.16, tint, { group: "decor" });
-  B.box("glow", x, 1.6, z, w - 0.3, 0.9, d - 0.3, 0x6a5c40, { group: "decor", noAo: true });
+  // Cabin: a dim interior behind glazing on all four sides, a header band above the glass.
+  B.boxFeet("plain", x, 1.0, z, w - 0.3, h - 1.2, d - 0.3, 0x24221e, { group: "decor" });
+  B.boxFeet("metal_painted", x, 2.05, z, w - 0.2, h - 2.25, d - 0.2, tint, { group: "decor" });
+  for (const s of [-1, 1]) {
+    panes.push({ x, y: 1.55, z: z + s * ((d - 0.3) / 2 + 0.01), w: w - 0.5, h: 0.95, d: 0.01, lit: true, dim: true });
+    panes.push({ x: x + s * ((w - 0.3) / 2 + 0.01), y: 1.55, z, w: 0.01, h: 0.95, d: d - 0.5, lit: true, dim: true });
+  }
   B.boxFeet("metal_painted", x, h - 0.2, z, w + 0.4, 0.2, d + 0.4, tint, { group: "decor" });
   lamp(B, x, h - 0.25, z + d / 2 + 0.25);
 }
@@ -402,7 +448,7 @@ function tower(B: MeshBuilder, x: number, z: number) {
 }
 
 /** The command house: two wings, plinth, stairs, rooms with furniture and lit windows. */
-function commandHouse(B: MeshBuilder, boxes: MapBox[], r: () => number) {
+function commandHouse(B: MeshBuilder, panes: Pane[], boxes: MapBox[], r: () => number) {
   const draw = (b: MapBox, mat: "plaster" | "concrete" | "concrete_dirty" | "metal_corrugated" | "wood" | "rock", tint: number) => B.boxFeet(mat, b.x, b.y ?? 0, b.z, b.w, b.h, b.d, tint, { group: "decor" });
   for (const b of boxes) {
     switch (b.tag) {
@@ -422,7 +468,7 @@ function commandHouse(B: MeshBuilder, boxes: MapBox[], r: () => number) {
   B.box("wood", 0, HQ.plinth + 0.015, (R.z0 + R.z1) / 2, HQ.x1 - HQ.x0 - 0.6, 0.02, R.z1 - R.z0 - 0.6, 0x5e4c3a, { group: "decor", noAo: true });
   // Window panes (lit rooms glow warm, dark rooms dim).
   const pane = (x: number, y: number, z: number, along: "x" | "z", lit: boolean) =>
-    glowPane(B, x, y, z, along === "x" ? 1.1 : 0.04, 1.0, along === "z" ? 1.1 : 0.04, lit ? WIN : 0x2a2620);
+    glowPane(B, panes, x, y, z, along === "x" ? 1.1 : 0.04, 1.0, along === "z" ? 1.1 : 0.04, lit);
   for (const x of [-10, -7, 7, 10]) pane(x, 1.8, F.z1 + 0.03, "x", x > 0 || r() < 0.5);
   for (const z of [-28, -21]) pane(HQ.x1 + 0.03, 1.8, z, "z", true);
   for (const z of [-28]) pane(HQ.x0 - 0.03, 1.8, z, "z", true);
@@ -461,23 +507,35 @@ function boathouse(B: MeshBuilder) {
 // Animated extras
 // ---------------------------------------------------------------------------------------------------------------
 
-/** A soft light-shaft cone from (0,0,0) down −y to length 1 (scaled per frame). */
-function beamMaterial(color: number, opacity: number) {
+/**
+ * How much of an unfogged glow survives the night haze at distance d. The
+ * beams and pools below are additive, and three's fog mixes additive surfaces
+ * toward the fog colour (they'd glow as pale shapes on the horizon), so they
+ * draw with fog off and fade by this instead (the scene fog is exp²).
+ */
+const haze = (fog: number, d: number) => Math.exp(-(fog * d) * (fog * d));
+
+/** Additive light-shaft material; brightness lives in the vertex colours, `color` is the fade. */
+function beamMaterial() {
   return new THREE.MeshBasicMaterial({
-    color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: true,
+    color: 0xffffff, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: true,
   });
 }
-function coneGeometry() {
-  // Unit cone, apex at origin, opening along +z (length 1, radius 1).
-  const g = new THREE.ConeGeometry(1, 1, 18, 1, true);
+/**
+ * Unit light-shaft cone: apex at the origin, opening along +z (length 1,
+ * radius 1). Brightness `peak` at the lamp, dying away down the shaft.
+ * A beam is a narrow bright core inside a wide faint halo, so it has a
+ * soft edge rather than the hard silhouette of a single cone.
+ */
+function coneGeometry(peak: number) {
+  const g = new THREE.ConeGeometry(1, 1, 20, 6, true);
   g.translate(0, -0.5, 0);
   g.rotateX(-Math.PI / 2);
-  // Fade the far end: vertex alpha via colour (additive → darker = fainter).
   const p = g.attributes.position as THREE.BufferAttribute;
   const col = new Float32Array(p.count * 3);
   for (let i = 0; i < p.count; i++) {
-    const t = Math.min(1, p.getZ(i));
-    const k = 1 - t * 0.75;
+    const t = Math.min(1, Math.max(0, p.getZ(i)));
+    const k = peak * Math.pow(1 - t * 0.9, 2.2);
     col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = k;
   }
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
@@ -490,66 +548,86 @@ function poolTexture() {
   c.width = c.height = size;
   const g = c.getContext("2d")!;
   const grd = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  grd.addColorStop(0, "rgba(255,255,255,1)");
-  grd.addColorStop(0.55, "rgba(255,255,255,0.55)");
-  grd.addColorStop(1, "rgba(255,255,255,0)");
+  // Smooth falloff with no visible rim.
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    grd.addColorStop(t, `rgba(255,255,255,${(Math.pow(1 - t, 1.8) * (1 - t * t * 0.3)).toFixed(3)})`);
+  }
   g.fillStyle = grd;
   g.fillRect(0, 0, size, size);
-  return new THREE.CanvasTexture(c);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  return tex;
 }
 
-function searchlights(): WorldExtra {
+function searchlights(fog: number): WorldExtra {
   const group = new THREE.Group();
   group.name = "greywater:searchlights";
-  const cone = coneGeometry();
-  const beamMat = beamMaterial(0xcfe0ff, 0.16);
-  beamMat.vertexColors = true;
+  const core = coneGeometry(0.11);
+  const halo = coneGeometry(0.035);
   const tex = poolTexture();
-  const poolMat = new THREE.MeshBasicMaterial({ color: 0xdde8ff, map: tex, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, fog: true });
   const disk = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const tint = new THREE.Color(0xcfdcff);
+  const poolTint = new THREE.Color(0xdde8ff).multiplyScalar(0.5);
   const units = SEARCHLIGHTS.map((s) => {
-    const shaft = new THREE.Mesh(cone, beamMat);
-    shaft.position.set(s.x, s.y, s.z);
-    shaft.frustumCulled = false;
+    const beamMat = beamMaterial();
+    const poolMat = new THREE.MeshBasicMaterial({ color: poolTint, map: tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+    const shaft = new THREE.Mesh(core, beamMat);
+    const glow = new THREE.Mesh(halo, beamMat);
+    for (const m of [shaft, glow]) {
+      m.position.set(s.x, s.y, s.z);
+      m.frustumCulled = false;
+      m.renderOrder = 3;
+    }
     const pool = new THREE.Mesh(disk, poolMat);
     pool.position.y = 0.08;
     pool.renderOrder = 2;
-    group.add(shaft, pool);
-    return { s, shaft, pool };
+    group.add(shaft, glow, pool);
+    return { s, shaft, glow, pool, beamMat, poolMat };
   });
   const spot = { x: 0, z: 0 };
   const target = new THREE.Vector3();
+  const mid = new THREE.Vector3();
   return {
     object: group,
-    triangles: 18 * 2 * units.length,
-    update() {
+    triangles: (20 * 6 * 2 * 2 + 2) * units.length,
+    update(camera) {
       const t = GREYWATER_LIVE.t;
-      units.forEach((u, i) => {
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
         const dead = GREYWATER_LIVE.dead[i];
-        u.shaft.visible = u.pool.visible = !dead;
-        if (dead) return;
+        u.shaft.visible = u.glow.visible = u.pool.visible = !dead;
+        if (dead) continue;
         searchlightSpot(u.s, t, spot);
         target.set(spot.x, 0, spot.z);
         const len = target.distanceTo(u.shaft.position);
         u.shaft.lookAt(target);
-        u.shaft.scale.set(u.s.radius * 0.9, u.s.radius * 0.9, len);
+        u.glow.quaternion.copy(u.shaft.quaternion);
+        u.shaft.scale.set(u.s.radius * 0.5, u.s.radius * 0.5, len);
+        u.glow.scale.set(u.s.radius * 1.05, u.s.radius * 1.05, len);
         u.pool.position.x = spot.x;
         u.pool.position.z = spot.z;
         u.pool.scale.set(u.s.radius * 2.4, 1, u.s.radius * 2.4);
-      });
+        mid.copy(u.shaft.position).add(target).multiplyScalar(0.5);
+        u.beamMat.color.copy(tint).multiplyScalar(haze(fog, camera.position.distanceTo(mid)));
+        u.poolMat.color.copy(poolTint).multiplyScalar(haze(fog, camera.position.distanceTo(target)));
+      }
     },
     dispose() {
-      cone.dispose();
+      core.dispose();
+      halo.dispose();
       disk.dispose();
-      beamMat.dispose();
-      poolMat.dispose();
+      for (const u of units) {
+        u.beamMat.dispose();
+        u.poolMat.dispose();
+      }
       tex?.dispose();
     },
   };
 }
 
 /** The patrol truck that circles the perimeter road, with headlight beams; pose from GREYWATER_LIVE.truck. */
-function convoy(kit: DressingKit): WorldExtra {
+function convoy(kit: DressingKit, fog: number): WorldExtra {
   const root = new THREE.Group();
   root.name = "greywater:convoy";
   const mb = new MeshBuilder();
@@ -561,43 +639,173 @@ function convoy(kit: DressingKit): WorldExtra {
     root.add(mesh);
     tris += (mesh.geometry.attributes.position?.count ?? 0) / 3;
   }
-  const cone = coneGeometry();
-  const mat = beamMaterial(0xfff0c8, 0.12);
-  mat.vertexColors = true;
+  const core = coneGeometry(0.09);
+  const halo = coneGeometry(0.03);
+  const mat = beamMaterial();
+  const tint = new THREE.Color(0xfff0c8);
   const beams: THREE.Mesh[] = [];
-  for (const sd of [-1, 1]) {
-    const b = new THREE.Mesh(cone, mat);
+  for (const sd of [-1, 1]) for (const [geo, w, hgt] of [[core, 1.5, 0.9], [halo, 3.0, 1.8]] as const) {
+    const b = new THREE.Mesh(geo, mat);
     // Truck local frame: +x forward; the cone opens along +z, so turn it to +x and tip it down a little.
     b.position.set(3.2, 1.62, sd * 0.95);
     b.rotation.set(0, Math.PI / 2, 0);
     b.rotateX(0.09);
-    b.scale.set(3.2, 2.0, 22);
+    b.scale.set(w, hgt, 20);
     b.frustumCulled = false;
+    b.renderOrder = 3;
     beams.push(b);
     root.add(b);
   }
   const glow = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 0.22), new THREE.MeshBasicMaterial({ color: 0xfff4d8 }));
-  const glow2 = glow.clone();
+  const glow2 = new THREE.Mesh(glow.geometry, glow.material);
   glow.position.set(3.17, 1.62, 0.95);
   glow2.position.set(3.17, 1.62, -0.95);
   root.add(glow, glow2);
+  const ahead = new THREE.Vector3();
   return {
     object: root,
     triangles: tris,
-    update() {
+    update(camera) {
       const t = GREYWATER_LIVE.truck;
       root.visible = t.visible;
       root.position.set(t.x, 0, t.z);
       root.rotation.y = t.yaw;
       for (const b of beams) b.visible = t.lights;
       glow.visible = glow2.visible = t.lights;
+      if (t.lights) {
+        // Fade with the haze, measured to a point 8 m down the beams.
+        ahead.set(t.x + Math.cos(t.yaw) * 8, 1, t.z - Math.sin(t.yaw) * 8);
+        mat.color.copy(tint).multiplyScalar(haze(fog, camera.position.distanceTo(ahead)));
+      }
     },
     dispose() {
       for (const list of built.values()) for (const mesh of list) mesh.geometry.dispose();
-      cone.dispose();
+      core.dispose();
+      halo.dispose();
       mat.dispose();
       glow.geometry.dispose();
       (glow.material as THREE.Material).dispose();
+    },
+  };
+}
+
+/**
+ * Painted ground pools under every outdoor lamp (and on the command house
+ * floors). The point-light budget is 2-4 lights, so most lamps would
+ * otherwise light nothing; these match the stealth layer's light map
+ * (LIGHTS) at every quality. One merged mesh with normal blending, so the
+ * scene fog applies to them correctly.
+ */
+function lightPools(): WorldExtra {
+  const quads: THREE.BufferGeometry[] = [];
+  const col = new THREE.Color();
+  const add = (x: number, y: number, z: number, rad: number, color: number, alpha: number) => {
+    const g = new THREE.PlaneGeometry(rad * 2, rad * 2).rotateX(-Math.PI / 2).translate(x, y, z);
+    const n = g.attributes.position.count;
+    const c = new Float32Array(n * 4);
+    col.set(color);
+    for (let i = 0; i < n; i++) c.set([col.r, col.g, col.b, alpha], i * 4);
+    g.setAttribute("color", new THREE.BufferAttribute(c, 4));
+    quads.push(g);
+  };
+  for (const l of LIGHTS) {
+    if (l.indoor) {
+      add(l.x, (l.y > 4.5 ? HQ.plinth : 0) + 0.045, l.z, l.r * 0.68, l.color, Math.min(0.3, 0.32 * l.i));
+      continue;
+    }
+    const x = l.x;
+    let z = l.z;
+    let rad = l.r * 0.8;
+    // The command house door lamp: keep the pool on the forecourt, out of the hall behind the wall.
+    if (Math.abs(x) < HQ.x1 && z > HQ.front.z1 && z - rad < HQ.front.z1) {
+      rad = Math.min(rad, 3.4);
+      z = HQ.front.z1 + rad * 0.85;
+    }
+    add(x, 0.06, z, rad, l.color, Math.min(0.38, 0.32 * l.i));
+  }
+  const geo = mergeGeometries(quads)!;
+  for (const q of quads) q.dispose();
+  const tex = poolTexture();
+  const mat = new THREE.MeshBasicMaterial({ map: tex, vertexColors: true, transparent: true, depthWrite: false, fog: true, toneMapped: true });
+  // Lift above 1 so the pool brightens the ground rather than just tinting it.
+  mat.color.setScalar(1.1);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = "greywater:light-pools";
+  mesh.renderOrder = 1;
+  mesh.frustumCulled = false;
+  return {
+    object: mesh,
+    triangles: quads.length * 2,
+    dispose() {
+      geo.dispose();
+      mat.dispose();
+      tex?.dispose();
+    },
+  };
+}
+
+/** Window glass texture: four lights in a frame, curtains drawn part-way, a warmer glow at the top. */
+function windowTexture() {
+  const W = 64, H = 64;
+  const c = typeof document !== "undefined" ? document.createElement("canvas") : null;
+  if (!c) return null;
+  c.width = W;
+  c.height = H;
+  const g = c.getContext("2d")!;
+  const grd = g.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0, "#fff3dc");
+  grd.addColorStop(0.6, "#e8c590");
+  grd.addColorStop(1, "#b88a58");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, W, H);
+  // Curtains at the sides (lit from behind: darker, folded).
+  for (const [x0, x1] of [[0, 14], [W - 12, W]] as const) {
+    for (let x = x0; x < x1; x++) {
+      const fold = 0.5 + 0.5 * Math.sin(x * 1.3);
+      g.fillStyle = `rgba(90,52,30,${(0.45 + fold * 0.25).toFixed(2)})`;
+      g.fillRect(x, 0, 1, H);
+    }
+  }
+  // Glazing bars and the frame.
+  g.fillStyle = "#2a2018";
+  g.fillRect(W / 2 - 2, 0, 4, H);
+  g.fillRect(0, H / 2 - 2, W, 4);
+  g.lineWidth = 4;
+  g.strokeStyle = "#2a2018";
+  g.strokeRect(2, 2, W - 4, H - 4);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Every window pane in one mesh: lit rooms glow warm, dark ones are near-black glass. */
+function windowPanes(panes: Pane[]): WorldExtra {
+  const parts: THREE.BufferGeometry[] = [];
+  const LIT = new THREE.Color(1.9, 1.3, 0.72);
+  const DIM = new THREE.Color(0.75, 0.55, 0.34);
+  const DARK = new THREE.Color(0.05, 0.055, 0.06);
+  for (const p of panes) {
+    const g = new THREE.BoxGeometry(p.w, p.h, p.d).translate(p.x, p.y, p.z);
+    const n = g.attributes.position.count;
+    const c = new Float32Array(n * 3);
+    const k = p.lit ? (p.dim ? DIM : LIT) : DARK;
+    for (let i = 0; i < n; i++) c.set([k.r, k.g, k.b], i * 3);
+    g.setAttribute("color", new THREE.BufferAttribute(c, 3));
+    parts.push(g);
+  }
+  const geo = mergeGeometries(parts)!;
+  for (const q of parts) q.dispose();
+  const tex = windowTexture();
+  const mat = new THREE.MeshBasicMaterial({ map: tex, vertexColors: true, fog: true });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = "greywater:windows";
+  return {
+    object: mesh,
+    triangles: panes.length * 12,
+    dispose() {
+      geo.dispose();
+      mat.dispose();
+      tex?.dispose();
     },
   };
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DRUM, DrumRules } from "../src/game/world/interaction/explosives";
-import { BRENNHOLLOW } from "../src/game/world/maps/brennhollow";
+import { MAPS } from "../src/game/world/maps/registry";
 import { GRENADE } from "../src/game/weapons/weapons";
 
 test("a drum lights after DRUM.hp hits, burns, then goes off once", () => {
@@ -38,12 +38,28 @@ test("blasts chain drums in reach with a short fuse, not ones out of reach", () 
   assert.equal(r.drums[0].fuse, 0.05);
 });
 
-test("Brennhollow's drums sit inside the map and off the player spawn", () => {
-  const drums = BRENNHOLLOW.explosives ?? [];
-  assert.ok(drums.length >= 8);
-  const s = BRENNHOLLOW.spawns[0];
-  for (const d of drums) {
-    assert.ok(Math.abs(d.x) < BRENNHOLLOW.size / 2 - 2 && Math.abs(d.z) < BRENNHOLLOW.size / 2 - 2);
-    assert.ok(Math.hypot(d.x - s.x, d.z - s.z) > GRENADE.radius, "no drum blast reaches the spawn");
+test("every map's drums sit inside the map, clear of spawns and of solid boxes", () => {
+  const withDrums = MAPS.filter((m) => m.def.explosives?.length);
+  assert.ok(withDrums.some((m) => m.id === "brennhollow"));
+  for (const { id, def } of withDrums) {
+    const drums = def.explosives!;
+    for (const [i, d] of drums.entries()) {
+      const where = `${id} drum ${i} (${d.x}, ${d.z})`;
+      assert.ok(Math.abs(d.x) < def.size / 2 - 1 && Math.abs(d.z) < def.size / 2 - 1, `${where} is inside the map`);
+      for (const s of def.spawns) assert.ok(Math.hypot(d.x - s.x, d.z - s.z) > GRENADE.radius, `${where}: blast can't reach the spawn`);
+      const y0 = d.y ?? 0;
+      for (const b of def.boxes) {
+        if (b.decor) continue;
+        const by = b.y ?? 0;
+        // Footprint vs box on the ground plane, only where their heights overlap.
+        if (by >= y0 + DRUM.height - 0.02 || by + b.h <= y0 + 0.02) continue;
+        const ox = DRUM.radius + b.w / 2 - Math.abs(d.x - b.x), oz = DRUM.radius + b.d / 2 - Math.abs(d.z - b.z);
+        assert.ok(!(ox > 0.02 && oz > 0.02), `${where} overlaps a ${b.tag ?? "box"} at (${b.x}, ${b.z})`);
+      }
+    }
+    // Drums are separate props: no two share a spot.
+    for (let a = 0; a < drums.length; a++)
+      for (let b = a + 1; b < drums.length; b++)
+        assert.ok(Math.hypot(drums[a].x - drums[b].x, drums[a].z - drums[b].z) >= DRUM.radius * 2, `${id} drums ${a} and ${b} overlap`);
   }
 });

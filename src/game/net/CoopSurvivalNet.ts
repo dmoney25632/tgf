@@ -27,6 +27,7 @@ import type { NetTransport, RoomSettings, RosterEntry } from "./transport";
 import type { CoopMode, MissionNet, SurvivalBridge, TeammateView } from "./types";
 import type { MissionEvent, MissionState } from "../missions/types";
 import type { MapBlip } from "../ui/Minimap";
+import { DRUM, MAX_DRUM_REQUESTS, type ExplosiveDrums } from "../world/interaction/explosives";
 
 export type CoopMatchSetup = {
   transport: NetTransport;
@@ -46,6 +47,10 @@ const AIR_EVERY = 0.25;
 const DOORS_EVERY = 2;
 /** Door toggles a client may ask for per state message. */
 const MAX_DOOR_REQUESTS = 8;
+/** Host resends fuel drum state this often (covers lost events / late joiners). */
+const DRUMS_EVERY = 2;
+/** A client's drum hit counts only if the drum is within this range of where we last saw them. */
+const DRUM_HIT_RANGE = 160;
 /** Per-message cap on gunship hit claims and on one claim's damage. */
 const MAX_HELI_HITS = 24;
 const MAX_HELI_HIT = 240;
@@ -134,6 +139,10 @@ export class CoopSurvivalNet implements MissionNet {
   private airAcc = 0;
   private doorsAcc = 0;
   private doorsVersion = -1;
+  /** Fuel drums (Engine binds them; null on maps without drums). */
+  private drums: ExplosiveDrums | null = null;
+  private drumsAcc = 0;
+  private drumsVersion = -1;
 
   // Host.
   private readonly encoder: SnapshotEncoder;
@@ -329,6 +338,16 @@ export class CoopSurvivalNet implements MissionNet {
     if (this.mode?.agents) this.mode.agents.net = null;
   }
 
+  /**
+   * Fuel drums: the host owns them (rules, chains, blast damage); clients
+   * send their hits and mirror the host's drum state.
+   */
+  bindDrums(drums: ExplosiveDrums) {
+    this.drums = drums;
+    drums.authority = this.role === "host";
+    if (this.role === "host") drums.onBlast = (at) => this.drumBlastPeers(at);
+  }
+
   // ---------------------------------------------------------------------------
   // Inbound
   // ---------------------------------------------------------------------------
@@ -346,7 +365,10 @@ export class CoopSurvivalNet implements MissionNet {
     if (!p) return;
     if (p.last && ((msg.seq - p.last.seq) & 0xffff) > 0x8000) return; // stale
     const now = performance.now();
-    if (this.role === "host" && (!p.connected || !p.heard)) this.encoder.forceKeyframe();
+    if (this.role === "host" && (!p.connected || !p.heard)) {
+      this.encoder.forceKeyframe();
+      this.drumsVersion = -1; // a (re)joining peer gets the drum state on the next snapshot
+    }
     if (!p.connected) {
       this.ctx.hud.killfeed(p.name, "", "RECONNECTED", false);
       p.avatar?.actions.reset();
@@ -373,6 +395,7 @@ export class CoopSurvivalNet implements MissionNet {
       p.interact = payload.i === 1;
       if (Array.isArray(payload.hh)) for (const h of payload.hh.slice(0, MAX_HELI_HITS)) if (Array.isArray(h) && h.length === 4) p.heliHits.push(h);
       if (Array.isArray(payload.dr)) this.applyDoorRequests(p, payload.dr);
+      if (Array.isArray(payload.dh)) this.applyDrumHits(p, payload.dh);
       // A client's delta decoder lost sync: heal with a keyframe (rate-limited).
       if (payload.k === 1 && now - this.lastKeyRequest > 250) {
         this.lastKeyRequest = now;
@@ -468,6 +491,7 @@ export class CoopSurvivalNet implements MissionNet {
     if (this.heliHits.length) payload.hh = this.heliHits.splice(0, MAX_HELI_HITS);
     const doors = this.ctx.map.doors;
     if (this.role === "client" && doors?.requests.length) payload.dr = doors.drainRequests().slice(-MAX_DOOR_REQUESTS) as [number, number][];
+    if (this.role === "client" && this.drums?.requests.length) payload.dh = this.drums.drainRequests();
     if (this.role === "client" && this.wantKeyframe) payload.k = 1;
     return payload;
   }
@@ -525,6 +549,8 @@ export class CoopSurvivalNet implements MissionNet {
         this.events.push({ k: "doors", o: doors.states() });
       }
     }
+
+    this.syncDrums(dt);
 
     // Missions: resend the full state now and then (covers lost events / late snapshots), stream gunships.
     if (mode.mission) {
@@ -670,8 +696,51 @@ export class CoopSurvivalNet implements MissionNet {
       }
       this.playExplosion(at);
       this.events.push({ k: "fx", by: p.slot, x: Math.round(cx), y: Math.round(cy), z: Math.round(cz) });
+      // A teammate's grenade lights drums like ours does.
+      this.drums?.blast(at);
     }
     p.explosions.length = 0;
+  }
+
+  /** Host: queue the drum state on change, and now and then for anyone who missed it (same rhythm as doors). */
+  private syncDrums(dt: number) {
+    const drums = this.drums;
+    if (!drums) return;
+    this.drumsAcc += dt;
+    if (drums.version === this.drumsVersion && this.drumsAcc < DRUMS_EVERY) return;
+    this.drumsAcc = 0;
+    this.drumsVersion = drums.version;
+    for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].k === "drums") this.events.splice(i, 1);
+    this.events.push({ k: "drums", s: drums.states() });
+  }
+
+  /** Host: a client's bullets hit drums. Only drums within gun range of where we last saw them. */
+  private applyDrumHits(p: Peer, list: unknown[]) {
+    const drums = this.drums;
+    if (!drums || p.state.dead) return;
+    for (const i of list.slice(0, MAX_DRUM_REQUESTS)) {
+      if (typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= drums.count) continue;
+      const at = drums.position(i);
+      if (Math.hypot(at.x - p.pos.x, at.z - p.pos.z) > DRUM_HIT_RANGE) continue;
+      drums.hit(i);
+    }
+  }
+
+  /**
+   * Host: a drum blast resolved locally (enemies, gunships, our own player);
+   * teammates in reach take the same falloff, with occlusion.
+   */
+  private drumBlastPeers(at: THREE.Vector3) {
+    if (this.mode.ended) return;
+    this.tmp2.copy(at);
+    this.tmp2.y += 0.35;
+    for (const p of this.peers.values()) {
+      if (!p.connected || !p.heard || !p.state.alive) continue;
+      this.tmp.set(p.pos.x, p.pos.y + 0.9, p.pos.z);
+      const d = this.tmp.distanceTo(this.tmp2);
+      if (d >= GRENADE.radius || !this.ctx.map.collision.lineOfSight(this.tmp2, this.tmp)) continue;
+      this.damageRemote(p, GRENADE.maxDamage * GRENADE.selfDamage * DRUM.selfScale * Math.pow(1 - d / GRENADE.radius, 1.15), at);
+    }
   }
 
   /** The claimed gun with that player's armory upgrades. */
@@ -1082,6 +1151,10 @@ export class CoopSurvivalNet implements MissionNet {
       }
       case "doors": {
         if (Array.isArray(ev.o)) ctx.map.doors?.applyStates(ev.o);
+        return;
+      }
+      case "drums": {
+        if (Array.isArray(ev.s)) this.drums?.applyStates(ev.s);
         return;
       }
       case "wv": {

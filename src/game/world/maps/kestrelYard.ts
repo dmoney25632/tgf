@@ -17,6 +17,26 @@ const SANDBAG = 0xc4b48e;
 const BARRIER = 0xd6d2c6;
 const STEEL = 0xa4a6a8;
 
+/**
+ * Fuel drums (shoot to ignite, chain within 4 m). A pair by the barrier and a
+ * three by the blue container are down-range practice targets; the rest sit
+ * where Long Shadow's attackers push: outside the warehouse's east wall, by
+ * the stacked containers on the west flank and by the rust container on the
+ * way to the jammer. All are well clear of the firing line, the spawn and
+ * every objective point.
+ */
+export const DRUMS: { x: number; z: number }[] = [
+  // Down-range: beside the 26 m barrier, and against the blue container (~45 m).
+  { x: 2.0, z: 12.1 }, { x: 2.55, z: 11.65 },
+  { x: -6.35, z: -10.2 }, { x: -6.35, z: -9.6 }, { x: -5.8, z: -9.95 },
+  // Rust container north face, on the jammer approach.
+  { x: 27.6, z: -11.65 }, { x: 28.2, z: -11.7 },
+  // Outside the warehouse's east wall (north of its door).
+  { x: -17.35, z: -32.4 }, { x: -17.4, z: -33.0 },
+  // West flank, against the stacked containers.
+  { x: -26.0, z: 4.35 }, { x: -25.4, z: 4.4 },
+];
+
 const stairs = (): MapBox[] => {
   // 5 steps of 0.3 m up to a 1.8 m platform (each within the 0.45 m step-up).
   const steps: MapBox[] = [];
@@ -52,6 +72,7 @@ export const KESTREL_YARD: MapDef = {
   },
   weather: { color: 0x7e8062, amount: 0.4 },
   dressing: "kestrel",
+  explosives: DRUMS,
   spawns: [{ x: 0, z: 34, yaw: 0 }],
   boxes: [
     // Perimeter walls
@@ -81,14 +102,14 @@ export const KESTREL_YARD: MapDef = {
     ...stairs(),
 
     // Shipping containers (2.4 x 2.6 x 6)
-    { x: -24, z: 6, w: 6, h: 2.6, d: 2.4, color: RUST, surface: "metal", style: "container" },
-    { x: -24, z: 6, w: 6, h: 2.6, d: 2.4, y: 2.6, color: STEEL_BLUE, surface: "metal", style: "container" },
-    { x: 24, z: 2, w: 2.4, h: 2.6, d: 6, color: OLIVE, surface: "metal", style: "container" },
-    { x: 26, z: -10, w: 6, h: 2.6, d: 2.4, color: RUST, surface: "metal", style: "container" },
-    { x: -8, z: -8, w: 2.4, h: 2.6, d: 6, color: STEEL_BLUE, surface: "metal", style: "container" },
-    { x: 10, z: -20, w: 6, h: 2.6, d: 2.4, color: OLIVE, surface: "metal", style: "container" },
-    { x: 30, z: 14, w: 2.4, h: 2.6, d: 6, color: STEEL_BLUE, surface: "metal", style: "container" },
-    { x: 30, z: -26, w: 2.4, h: 2.6, d: 6, color: RUST, surface: "metal", style: "container" },
+    { x: -24, z: 6, w: 6, h: 2.6, d: 2.4, color: RUST, surface: "metal", style: "hidden", tag: "container" },
+    { x: -24, z: 6, w: 6, h: 2.6, d: 2.4, y: 2.6, color: STEEL_BLUE, surface: "metal", style: "hidden", tag: "container" },
+    { x: 24, z: 2, w: 2.4, h: 2.6, d: 6, color: OLIVE, surface: "metal", style: "hidden", tag: "container" },
+    { x: 26, z: -10, w: 6, h: 2.6, d: 2.4, color: RUST, surface: "metal", style: "hidden", tag: "container" },
+    { x: -8, z: -8, w: 2.4, h: 2.6, d: 6, color: STEEL_BLUE, surface: "metal", style: "hidden", tag: "container" },
+    { x: 10, z: -20, w: 6, h: 2.6, d: 2.4, color: OLIVE, surface: "metal", style: "hidden", tag: "container" },
+    { x: 30, z: 14, w: 2.4, h: 2.6, d: 6, color: STEEL_BLUE, surface: "metal", style: "hidden", tag: "container" },
+    { x: 30, z: -26, w: 2.4, h: 2.6, d: 6, color: RUST, surface: "metal", style: "hidden", tag: "container" },
 
     // Crate staircase onto the olive container (jump: 0.9 → 1.8 → 2.6)
     { x: 21.6, z: 5.6, w: 0.9, h: 0.9, d: 0.9, color: CRATE, surface: "wood", style: "crate" },

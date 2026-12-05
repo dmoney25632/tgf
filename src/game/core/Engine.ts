@@ -8,7 +8,7 @@ import { PlayerController, type CameraOffsets, type MoveIntent } from "../player
 import { WeaponSystem } from "../weapons/WeaponSystem";
 import { WeaponViewmodel, type ViewmodelState } from "../weapons/WeaponViewmodel";
 import { GrenadeSystem } from "../weapons/GrenadeSystem";
-import { ExplosiveDrums } from "../world/interaction/explosives";
+import { DRUM, ExplosiveDrums } from "../world/interaction/explosives";
 import { DEFAULT_LOADOUT, FLASHBANG, GRENADE, WEAPONS, fireModeLabel, type GrenadeType, type WeaponDef, type WeaponId } from "../weapons/weapons";
 import { loadMap, type LoadedMap, type MapDef } from "../world/MapLoader";
 import { KESTREL_YARD } from "../world/maps/kestrelYard";
@@ -255,16 +255,18 @@ export class GameEngine {
       onSmoke: (at) => this.sfx.smokePop(at, at.distanceTo(this.camera.position)),
     });
     this.grenades.smokeVolume.setQuality(this.settings.quality);
-    // Fuel drums: solo only (online co-op would need the host to own their state).
-    const online = opts.survival?.net !== undefined || !!opts.mission?.coop || !!opts.mission?.net;
+    // Fuel drums: solo, and online co-op through the co-op layer (host-owned, mirrored on clients).
+    // A mission's bare `net` hooks have no way to sync them, so those runs go without.
+    const coopNet = opts.survival?.net ?? opts.mission?.coop;
     const drums = mapDef.explosives;
-    this.drums = drums?.length && !online
+    this.drums = drums?.length && (coopNet || !opts.mission?.net)
       ? new ExplosiveDrums(this.scene, this.map.collision, drums, this.effects, {
-          onExplode: (at) => this.onExplosion(at, 0.5),
+          onExplode: (at) => this.onExplosion(at, DRUM.selfScale),
           onIgnite: (at) => this.sfx.impact(at, "metal"),
           light: (at, intensity, ms) => flashLight(at, 0xff7a30, intensity, ms, 8),
         })
       : null;
+    if (this.drums && coopNet) coopNet.bindDrums?.(this.drums);
 
     const ctx: EngineContext = {
       scene: this.scene,

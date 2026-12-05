@@ -243,6 +243,16 @@ export class LightBaker {
     // Buried (terrain under a wall, faces against a neighbour): step out once.
     if (T.pushOut(px, py, pz, this.push)) {
       px = this.push.x; py = this.push.y; pz = this.push.z;
+      // Still inside: often a face corner tucked under thin trim (container
+      // corner posts, rails, frames). Step further out along the normal before
+      // calling it buried, or every face whose corners sit under trim bakes black.
+      for (let k = 1; k <= 3 && T.inside(px, py, pz) >= 0; k++) {
+        const d = 0.03 + k * 0.1;
+        const qx = P[i * 3] + nx * d, qy = P[i * 3 + 1] + ny * d, qz = P[i * 3 + 2] + nz * d;
+        if (T.inside(qx, qy, qz) < 0) {
+          px = qx; py = qy; pz = qz;
+        }
+      }
       if (T.inside(px, py, pz) >= 0) {
         value[0] = value[1] = value[2] = 0;
         value[3] = 0.25;

@@ -14,6 +14,7 @@ import type { DifficultyId } from "../survival/config";
 import type { HelicopterManager } from "../vehicles/HelicopterManager";
 import type { MissionEvent, MissionState } from "../missions/types";
 import type { MapBlip } from "../ui/Minimap";
+import type { ExplosiveDrums } from "../world/interaction/explosives";
 
 /**
  * What the co-op layer needs from a game mode. SurvivalGameMode and
@@ -99,6 +100,8 @@ export interface SurvivalNet {
   squadIncoming?(x: number, z: number, label: string, heavy: boolean, eta: number): void;
   /** Host: show this wave banner on clients too (wave intro, holdout complete). */
   waveBanner?(title: string, sub: string, color: string): void;
+  /** The map's fuel drums (Engine, before the mode attaches): host-owned, mirrored on clients. */
+  bindDrums?(drums: ExplosiveDrums): void;
   dispose(): void;
 }
 

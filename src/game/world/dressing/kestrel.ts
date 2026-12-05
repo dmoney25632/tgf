@@ -1,4 +1,7 @@
+import * as THREE from "three";
 import { rng, type BushPlacement } from "../Foliage";
+import type { MapBox } from "../MapLoader";
+import type { MeshBuilder } from "../MeshBuilder";
 import type { Splat } from "../Terrain";
 import { qualityName } from "../quality";
 import { attachGrime, finishGrime, grimeBoxes } from "../architecture/grime";
@@ -13,7 +16,8 @@ export const kestrel: Dressing = (kit) => {
   const r = rng(77);
   const boxes = def.boxes;
   const q = qualityName(kit.quality);
-  const grime = attachGrime(B, q, "wet");
+  // Dry: the "wet" rising-damp tide line reads as a white zig-zag on these long, plain walls.
+  const grime = attachGrime(B, q, "dry");
 
   const height = (x: number, z: number) => {
     const d = Math.max(Math.abs(x), Math.abs(z));
@@ -60,6 +64,7 @@ export const kestrel: Dressing = (kit) => {
     if (alongX) concertina(B, w.x - len / 2, w.z, w.x + len / 2, w.z, w.h + 0.45);
     else concertina(B, w.x, w.z - len / 2, w.x, w.z + len / 2, w.h + 0.45);
   }
+  for (const b of boxes) if (b.tag === "container") freightContainer(B, b, r);
   rubble(B, -26, -27, 5, 20, r, boxes);
   rubble(B, 20, -18, 3, 8, r, boxes);
 
@@ -101,3 +106,46 @@ export const kestrel: Dressing = (kit) => {
     foliage: { grass, grassBounds: 75, trees, bushes, tallGrass, tallGrassBounds: 85 },
   };
 };
+
+/** Inset (m) of the first vertex row/column in from each container edge: just past the trim. */
+const TRIM_INSET = 0.18;
+
+/**
+ * A shipping container for a collider-only map box (style "hidden", tag
+ * "container"). Same look as the shared "container" box style, but the shell
+ * is a pre-gridded box whose first vertex row/column sits just inside the
+ * corner posts and rails. The style's plain shell has its only vertices on
+ * the edges, buried inside the trim boxes the light bake treats as
+ * occluders, so every side baked to zero sky light and drew pitch black.
+ */
+export function freightContainer(B: MeshBuilder, b: MapBox, r: () => number) {
+  const y = b.y ?? 0;
+  const seg = (len: number) => Math.max(3, Math.round(len / 1.2) + 2);
+  const sx = seg(b.w), sy = seg(b.h), sz = seg(b.d);
+  const geo = new THREE.BoxGeometry(b.w, b.h, b.d, sx, sy, sz);
+  const P = geo.attributes.position as THREE.BufferAttribute;
+  const grid = (c: number, len: number, n: number) => {
+    const k = Math.round(((c + len / 2) / len) * n);
+    if (k <= 0) return -len / 2;
+    if (k >= n) return len / 2;
+    return -len / 2 + TRIM_INSET + ((k - 1) * (len - 2 * TRIM_INSET)) / (n - 2);
+  };
+  for (let i = 0; i < P.count; i++) P.setXYZ(i, grid(P.getX(i), b.w, sx), grid(P.getY(i), b.h, sy), grid(P.getZ(i), b.d, sz));
+  B.add(geo, new THREE.Matrix4().makeTranslation(b.x, y + b.h / 2, b.z), "metal_corrugated", b.color, { group: "decor", uvOffset: [r() * 5, 0] });
+  geo.dispose();
+  const dark = new THREE.Color(b.color).multiplyScalar(0.55);
+  const p = 0.16;
+  for (const sx2 of [-1, 1]) for (const sz2 of [-1, 1]) B.box("metal_painted", b.x + sx2 * (b.w / 2 - p / 2 + 0.03), y + b.h / 2, b.z + sz2 * (b.d / 2 - p / 2 + 0.03), p, b.h + 0.02, p, dark);
+  for (const yy of [y + 0.08, y + b.h - 0.08]) {
+    for (const s of [-1, 1]) B.box("metal_painted", b.x, yy, b.z + s * (b.d / 2 + 0.02), b.w, 0.16, 0.08, dark);
+    for (const s of [-1, 1]) B.box("metal_painted", b.x + s * (b.w / 2 + 0.02), yy, b.z, 0.08, 0.16, b.d, dark);
+  }
+  // Door end: locking bars on one short face.
+  const alongX = b.w >= b.d;
+  const end = r() > 0.5 ? 1 : -1;
+  for (let i = 0; i < 4; i++) {
+    const off = (i - 1.5) * ((alongX ? b.d : b.w) / 4.4);
+    if (alongX) B.box("metal_dark", b.x + end * (b.w / 2 + 0.05), y + b.h / 2, b.z + off, 0.04, b.h - 0.3, 0.04, 0x3a3a38);
+    else B.box("metal_dark", b.x + off, y + b.h / 2, b.z + end * (b.d / 2 + 0.05), 0.04, b.h - 0.3, 0.04, 0x3a3a38);
+  }
+}

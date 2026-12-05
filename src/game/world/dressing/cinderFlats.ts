@@ -7,12 +7,14 @@ import { LIGHTS, PUMPJACKS, RACK, TANKS } from "../maps/cinderFlats";
 import { qualityName } from "../quality";
 import { attachGrime, finishGrime, grimeBoxes } from "../architecture/grime";
 import { skyline } from "../architecture/skyline";
+import { groundDecal } from "../architecture/kit";
 import { band, clearOf, concertina, fbm2, pallets, poleLine, rubble, smoothstep, tyre, type Dressing, type PoleSpot } from "./common";
 
 const BERM = 48;
 const STEEL = 0x9a9c9c;
 const STEEL_D = 0x55585a;
 const WHITE = 0xe4dfd2;
+const SHACK_W = 10, SHACK_D = 7;
 
 const _m = new THREE.Matrix4();
 const _l = new THREE.Matrix4();
@@ -50,25 +52,57 @@ function storageTank(B: MeshBuilder, t: { x: number; z: number; r: number; h: nu
   for (let y = 1.6; y < t.h; y += 2.4) put(B, new THREE.CylinderGeometry(t.r + 0.06, t.r + 0.06, 0.12, 40, 1, true), null, t.x, y + 0.3, t.z, 0, 0, 0, "metal_dark", STEEL_D);
   // Dirty band where crude has run down from the roof nozzles.
   put(B, new THREE.CylinderGeometry(t.r + 0.02, t.r + 0.02, 0.9, 40, 1, true), null, t.x, t.h - 0.2, t.z, 0, 0, 0, "metal_rust", 0x8a7a68, [t.r * 6.28, 1]);
-  // Spiral stair: treads climbing ~300° around the shell, with a handrail post every few steps.
+  // Spiral stair: treads climbing ~300° around the shell on an outer stringer, with
+  // a handrail on posts. Starts at the footing and ends at a small roof landing.
   const steps = Math.round(t.h / 0.3);
   const a0 = r() * Math.PI * 2;
-  for (let i = 0; i < steps; i++) {
+  const sweep = Math.PI * 1.65;
+  const at = (k: number, rad: number, y: number): [number, number, number] => {
+    const a = a0 + k * sweep;
+    return [t.x + Math.cos(a) * rad, y, t.z + Math.sin(a) * rad];
+  };
+  const ro = t.r + 0.88, rRail = t.r + 0.86;
+  for (let i = 0; i <= steps; i++) {
     const k = i / steps;
-    const a = a0 + k * Math.PI * 1.65;
+    const a = a0 + k * sweep;
     const y = 0.3 + k * t.h;
-    const x = t.x + Math.cos(a) * (t.r + 0.45), z = t.z + Math.sin(a) * (t.r + 0.45);
-    put(B, new THREE.BoxGeometry(0.85, 0.05, 0.32), null, x, y, z, 0, -a, 0, "metal_dark", 0x6a6c6c);
-    if (i % 4 === 0) {
-      const ox = t.x + Math.cos(a) * (t.r + 0.85), oz = t.z + Math.sin(a) * (t.r + 0.85);
-      pipe(B, ox, y, oz, ox, y + 1.0, oz, 0.025, "metal_dark", 0x8a6a2a, 5);
+    const [x, , z] = at(k, t.r + 0.47, y);
+    put(B, new THREE.BoxGeometry(0.82, 0.05, 0.3), null, x, y, z, 0, -a, 0, "metal_dark", 0x6a6c6c);
+    // Bracket back to the shell under every other tread.
+    if (i % 2 === 0) {
+      const [bx, , bz] = at(k, t.r + 0.06, 0);
+      const [cx, , cz] = at(k, ro, 0);
+      pipe(B, bx, y - 0.32, bz, cx, y - 0.04, cz, 0.022, "metal_dark", 0x5a5c5c, 4);
+    }
+    if (i < steps) {
+      const k1 = (i + 1) / steps, y1 = 0.3 + k1 * t.h;
+      const [sx0, , sz0] = at(k, ro, 0), [sx1, , sz1] = at(k1, ro, 0);
+      pipe(B, sx0, y - 0.08, sz0, sx1, y1 - 0.08, sz1, 0.04, "metal_painted", 0x8a6a2a, 5); // stringer
+      const [hx0, , hz0] = at(k, rRail, 0), [hx1, , hz1] = at(k1, rRail, 0);
+      pipe(B, hx0, y + 1.0, hz0, hx1, y1 + 1.0, hz1, 0.025, "metal_painted", 0xc89a2a, 5); // handrail
+      if (i % 3 === 0) pipe(B, hx0, y - 0.08, hz0, hx0, y + 1.0, hz0, 0.022, "metal_painted", 0xc89a2a, 4);
     }
   }
-  // Inlet pipe at the base heading toward the yard.
+  // Landing at the top of the stair, onto the roof.
+  const [lx, ly, lz] = at(1, t.r + 0.47, 0.3 + t.h);
+  put(B, new THREE.BoxGeometry(1.0, 0.06, 1.1), null, lx, ly, lz, 0, -(a0 + sweep), 0, "metal_dark", 0x6a6c6c);
+  // Inlet pipe at the base heading toward the yard, then an elbow down into the ground on a saddle.
   const ang = Math.atan2(-t.z, -t.x);
-  const ix = t.x + Math.cos(ang) * t.r, iz = t.z + Math.sin(ang) * t.r;
-  pipe(B, ix, 0.8, iz, ix + Math.cos(ang) * 3, 0.8, iz + Math.sin(ang) * 3, 0.22, "metal_painted", STEEL);
-  put(B, new THREE.CylinderGeometry(0.34, 0.34, 0.1, 12), null, ix + Math.cos(ang) * 1.2, 0.8, iz + Math.sin(ang) * 1.2, 0, -ang, Math.PI / 2, "metal_dark", STEEL_D);
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const ix = t.x + ca * t.r, iz = t.z + sa * t.r;
+  const ex = ix + ca * 2.6, ez = iz + sa * 2.6;
+  pipe(B, ix - ca * 0.1, 0.8, iz - sa * 0.1, ex, 0.8, ez, 0.22, "metal_painted", STEEL);
+  put(B, new THREE.SphereGeometry(0.22, 12, 8), null, ex, 0.8, ez, 0, 0, 0, "metal_painted", STEEL);
+  pipe(B, ex, -0.2, ez, ex, 0.8, ez, 0.22, "metal_painted", STEEL);
+  for (const k of [0.25, 1.2, 2.6]) {
+    put(B, new THREE.CylinderGeometry(0.3, 0.3, 0.1, 12), null, ix + ca * k, 0.8, iz + sa * k, 0, -ang, Math.PI / 2, "metal_dark", STEEL_D);
+  }
+  put(B, new THREE.CylinderGeometry(0.3, 0.3, 0.1, 12), null, ex, 0.3, ez, 0, 0, 0, "metal_dark", STEEL_D);
+  B.box("concrete_dirty", ix + ca * 1.7, 0.27, iz + sa * 1.7, 0.5, 0.54, 0.5, 0xb9b2a4, { rotY: -ang });
+  // Gate valve with a red handwheel on the inlet.
+  put(B, new THREE.BoxGeometry(0.4, 0.55, 0.55), null, ix + ca * 0.75, 0.8, iz + sa * 0.75, 0, -ang, 0, "metal_painted", 0x5f7a4a);
+  pipe(B, ix + ca * 0.75, 1.05, iz + sa * 0.75, ix + ca * 0.75, 1.45, iz + sa * 0.75, 0.03, "metal_dark", STEEL_D, 6);
+  put(B, new THREE.TorusGeometry(0.22, 0.028, 4, 14), null, ix + ca * 0.75, 1.45, iz + sa * 0.75, Math.PI / 2, 0, 0, "metal_painted", 0xb83a2a);
 }
 
 /** Beam pump ("nodding donkey") on a skid. Local +X is the beam axis, horse head at +X. */
@@ -130,7 +164,16 @@ function pipeRun(B: MeshBuilder, b: { x: number; z: number; w: number; d: number
     const rad = 0.13 + r() * 0.05;
     const y = 0.42 + rad + (s === 1 && lines === 3 ? 0.12 : 0);
     const ox = alongX ? 0 : off, oz = alongX ? off : 0;
-    pipe(B, ax + ox, y, az + oz, bx + ox, y, bz + oz, rad, "metal_painted", s % 2 ? 0xb4a688 : STEEL);
+    const tint = s % 2 ? 0xb4a688 : STEEL;
+    // Inset the run a little so the elbows stay inside the collider, then turn down into the ground.
+    const ix = alongX ? 0.3 : 0, iz = alongX ? 0 : 0.3;
+    const p0x = ax + ox + ix, p0z = az + oz + iz, p1x = bx + ox - ix, p1z = bz + oz - iz;
+    pipe(B, p0x, y, p0z, p1x, y, p1z, rad, "metal_painted", tint);
+    for (const [ex, ez] of [[p0x, p0z], [p1x, p1z]]) {
+      put(B, new THREE.SphereGeometry(rad, 10, 6), null, ex, y, ez, 0, 0, 0, "metal_painted", tint);
+      pipe(B, ex, -0.1, ez, ex, y, ez, rad, "metal_painted", tint);
+      put(B, new THREE.CylinderGeometry(rad + 0.06, rad + 0.06, 0.08, 10), null, ex, 0.12, ez, 0, 0, 0, "metal_dark", STEEL_D);
+    }
     for (let k = 3; k < len - 1; k += 6) {
       const fx = alongX ? ax + k : b.x + ox, fz = alongX ? b.z + oz : az + k;
       put(B, new THREE.CylinderGeometry(rad + 0.06, rad + 0.06, 0.08, 10), null, fx, y, fz, 0, alongX ? 0 : Math.PI / 2, alongX ? Math.PI / 2 : 0, "metal_dark", STEEL_D);
@@ -164,8 +207,6 @@ function pipeRack(B: MeshBuilder) {
     pipe(B, x0 - 1.5, 0, z + o, x0 - 1.5, y, z + o, rad, "metal_painted", tint, 12);
     pipe(B, x1 + 1.5, 0, z + o, x1 + 1.5, y, z + o, rad, "metal_painted", tint, 12);
   }
-  // Cable tray from the rack to the control shack roof.
-  B.box("metal_dark", 0, height + 0.55, (z + 3.5) / 2 + 0.2, 0.5, 0.08, z - 3.5, STEEL_D);
 }
 
 /** Lattice flood-light tower on its collider. */
@@ -246,8 +287,18 @@ export const cinderFlats: Dressing = (kit) => {
     for (const s of [-1, 1]) B.box("metal_dark", s * 1.15, 1.12, z, 0.1, 2.25, 0.4, STEEL_D);
     B.box("metal_dark", 0, 2.27, z, 2.4, 0.1, 0.4, STEEL_D);
   }
-  B.box("metal_corrugated", 0, 2.75, 5.0, 4.2, 0.08, 2.6, 0xb8a888, { rotX: -0.12 });
-  for (const s of [-1, 1]) pipe(B, s * 2.0, 0, 6.2, s * 2.0, 2.6, 6.2, 0.05, "metal_dark", STEEL_D, 6);
+  // Sun canopy: hung off the wall above the door sign, falling to the front posts.
+  B.box("metal_corrugated", 0, 2.8, 5.0, 4.2, 0.06, 2.6, 0xb8a888, { rotX: 0.12 });
+  B.box("metal_dark", 0, 2.62, 6.2, 4.3, 0.12, 0.1, STEEL_D);
+  B.box("metal_dark", 0, 2.96, 3.72, 4.3, 0.1, 0.1, STEEL_D);
+  for (const s of [-1, 1]) pipe(B, s * 2.0, 0, 6.2, s * 2.0, 2.58, 6.2, 0.05, "metal_dark", STEEL_D, 6);
+  // Interior: poured floor slab, strip lights, cable conduit to the console.
+  B.box("concrete", 0, 0.015, 0, SHACK_W - 0.62, 0.03, SHACK_D - 0.62, 0xb6b0a4);
+  for (const x of [-2.4, 2.4]) {
+    B.box("metal_dark", x, 2.94, 0, 0.22, 0.08, 1.4, 0x5a5c5c);
+    B.box("glow", x, 2.895, 0, 0.12, 0.02, 1.3, 0xfff3d6);
+  }
+  B.box("metal_dark", -4.78, 1.6, -2.6, 0.06, 2.4, 0.06, STEEL_D);
   pipe(B, -4.2, 3.2, -2.8, -4.2, 9.5, -2.8, 0.06, "metal_dark", 0x8a8c8c, 6);
   for (const y of [5, 7, 9]) B.box("metal_dark", -4.2, y, -2.8, 0.9, 0.04, 0.04, 0x8a8c8c);
   B.box("plain", 0, 2.55, 3.66, 10, 0.25, 0.02, 0xb8692e);
@@ -277,6 +328,26 @@ export const cinderFlats: Dressing = (kit) => {
   }
   rubble(B, 36, -38, 4, 16, r, boxes);
   rubble(B, -8, -20, 3, 8, r, boxes);
+
+  // Plank decks over the perches' earth tops (no grass on a desert scaffold).
+  for (const p of boxes) {
+    if (p.style !== "perch") continue;
+    const top = (p.y ?? 0) + p.h + 0.045;
+    for (let k = 0; k < 9; k++) {
+      B.box("wood", p.x, top, p.z - p.d / 2 + (k + 0.5) * (p.d / 9), p.w + 0.06, 0.03, p.d / 9 - 0.03, new THREE.Color(0xc4ad88).multiplyScalar(0.82 + r() * 0.26));
+    }
+  }
+
+  // Ground wear: crude weeping round the wellheads, tyre tracks along the two roads.
+  for (const p of PUMPJACKS) {
+    const [wx, wz] = p.alongX ? [p.x + 3.7, p.z] : [p.x, p.z - 3.7];
+    groundDecal(B, "oil", wx, wz, 1.8 + r() * 0.6, 1.6 + r() * 0.6, r() * 6, 0xffffff, undefined, "decor", 0.025);
+  }
+  for (const a of [-40, -32, -24, -15, 15, 24, 33, 41]) {
+    const o = (r() - 0.5) * 1.6;
+    groundDecal(B, "tracks", o, a, 2.2, 4.2, (r() - 0.5) * 0.2, 0xffffff, undefined, "decor", 0.02);
+    groundDecal(B, "tracks", a, -o, 2.2, 4.2, Math.PI / 2 + (r() - 0.5) * 0.2, 0xffffff, undefined, "decor", 0.021);
+  }
 
   // A few dry bushes on the dunes and along the berm foot.
   const bushes: BushPlacement[] = [];

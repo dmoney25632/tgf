@@ -157,15 +157,12 @@ for (const [x, z, h] of [[-7, 15.2, 1.2], [7, -15.2, 1.2], [15, 3, 0.9], [-15, -
   B({ x, z, w: 1.2, h, d: 1.2, color: WOOD, surface: "wood", style: "crate", tag: "supply" });
 }
 
-// Oil drums.
-const drums: [number, number, "Barrel_01" | "barrel_03"][] = [
-  [-15.6, -10.4, "Barrel_01"], [-16.3, -9.6, "barrel_03"], [18.6, 15.9, "barrel_03"], [19.3, 15.1, "Barrel_01"],
-  [35.6, -5.2, "Barrel_01"], [-35.3, 8.9, "barrel_03"], [-5.5, 33.8, "Barrel_01"], [22.6, -10.5, "barrel_03"],
-  [-22.8, 20.4, "Barrel_01"], [6.2, 2.1, "barrel_03"],
+// Inert oil drums (blue: the red ones are the explosive drums below).
+const drums: [number, number][] = [
+  [-15.6, -10.4], [-16.3, -9.6], [18.6, 15.9], [19.3, 15.1], [35.6, -5.2], [-35.3, 8.9], [-5.5, 33.8], [22.6, -10.5], [-22.8, 20.4], [6.2, 2.1],
 ];
-drums.forEach(([x, z, model], i) => B({ x, z, w: 0.62, h: 0.9, d: 0.62, color: i % 2 ? 0x7d8a6a : 0x8a5a40, surface: "metal", style: "model", model, rotY: i * 1.3 }));
+drums.forEach(([x, z], i) => B({ x, z, w: 0.62, h: 0.9, d: 0.62, color: i % 2 ? 0x7d8a6a : 0x6f8296, surface: "metal", style: "model", model: "barrel_03", rotY: i * 1.3 }));
 B({ x: -2.6, z: 4.6, w: 1.5, h: 0.3, d: 0.5, color: OLIVE, surface: "wood", style: "model", model: "old_military_crate" });
-B({ x: 21, z: -10.8, w: 1.5, h: 0.3, d: 0.5, color: OLIVE, surface: "wood", style: "model", model: "old_military_crate", rotY: Math.PI });
 
 // ---- Buy stations + ammo crates --------------------------------------------------------
 const stations = [
@@ -211,6 +208,26 @@ for (const p of perches) {
   B({ x: p.x - Math.sign(p.x) * 2.3, z: p.z - Math.sign(p.z) * 2.3, w: 0.8, h: 0.9, d: 0.8, y: p.y, color: SANDBAG, surface: "sand", style: "sandbags" });
 }
 
+/**
+ * Explosive fuel drums (shoot to ignite, chain within 4 m). In pairs and threes
+ * against the tanks, containers and pipe runs the attackers use as cover, off
+ * the roads, clear of the player spawn and of every Black Pipe start/objective.
+ */
+export const DRUMS: { x: number; z: number }[] = [
+  // North-west tank farm: against the big tank's footing, where the west and north pushes meet.
+  { x: -22.75, z: -27.6 }, { x: -22.85, z: -28.3 },
+  // West field: behind the blue container the west spawns run past.
+  { x: -32.6, z: -4.4 }, { x: -33.25, z: -4.4 }, { x: -32.9, z: -3.85 },
+  // North-west pipe run: the far side of the crouch cover.
+  { x: -12.85, z: -20.6 }, { x: -12.9, z: -19.95 },
+  // North-east container stack, facing the shack.
+  { x: 18.0, z: -11.35 }, { x: 18.65, z: -11.3 },
+  // East field: against the tan container by the east road.
+  { x: 31.4, z: 4.9 }, { x: 31.4, z: 5.55 },
+  // South-east tank, west face.
+  { x: 22.75, z: 28.0 }, { x: 22.85, z: 28.7 },
+];
+
 export const CINDER_FLATS: MapDef = {
   id: "cinder-flats",
   name: "Cinder Flats Refinery",
@@ -240,6 +257,7 @@ export const CINDER_FLATS: MapDef = {
   dressing: "cinderFlats",
   spawns: [{ x: 0, z: 6.5, yaw: 0 }],
   boxes,
+  explosives: DRUMS,
   targets: [],
   plates: [],
   signs: [

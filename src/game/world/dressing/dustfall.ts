@@ -45,7 +45,9 @@ export const dustfall: Dressing = (kit) => {
   const tagged = (t: string) => boxes.filter((b) => b.tag === t);
   const spawns = def.survival?.enemySpawns ?? [];
   const nearSpawn = (x: number, z: number, m: number) => spawns.some((s) => Math.hypot(s.x - x, s.z - z) < m);
-  const free = (x: number, z: number, m = 0.3) => clearOf(boxes, x, z, m);
+  // Fuel drums are instanced by the engine, not boxes: keep clutter and decals off them too.
+  const drums = def.explosives ?? [];
+  const free = (x: number, z: number, m = 0.3) => clearOf(boxes, x, z, m) && drums.every((d) => Math.hypot(d.x - x, d.z - z) > 0.4 + m);
   const extras: WorldExtra[] = [];
   const grime = attachGrime(B, qualityName(quality), "dry");
 
@@ -320,6 +322,43 @@ export const dustfall: Dressing = (kit) => {
     if (free(10.4, 14.4, 1)) pallets(B, 10.4, 14.4, -0.2, 2, r);
   }
 
+  // ---- Shipping containers ------------------------------------------------------------
+  // Drawn here rather than by the shared "container" style: its rails and posts
+  // stand 6 cm proud and swallow the body's corner vertices, so the per-vertex
+  // light bake reads the long faces as buried (near-black). All trim here stays
+  // within 2 cm of the body.
+  tagged("container").forEach((b, i) => {
+    const y = b.y ?? 0;
+    const alongX = b.w >= b.d;
+    const body = new THREE.Color(b.color).multiplyScalar(0.94 + ((i * 29) % 7) / 50);
+    const dark = new THREE.Color(b.color).multiplyScalar(0.55);
+    B.boxFeet("metal_corrugated", b.x, y, b.z, b.w, b.h, b.d, body, { uvOffset: [r() * 5, 0] });
+    const o = 0.02; // trim proud of the body
+    const p = 0.15;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) B.box("metal_painted", b.x + sx * (b.w / 2 - p / 2 + o), y + b.h / 2, b.z + sz * (b.d / 2 - p / 2 + o), p, b.h + 0.02, p, dark);
+    for (const yy of [y + 0.075, y + b.h - 0.075]) {
+      for (const sz of [-1, 1]) B.box("metal_painted", b.x, yy, b.z + sz * (b.d / 2 - 0.02 + o / 2), b.w - 2 * p + 0.02, 0.15, 0.04 + o, dark, { rot90: true });
+      for (const sx of [-1, 1]) B.box("metal_painted", b.x + sx * (b.w / 2 - 0.02 + o / 2), yy, b.z, 0.04 + o, 0.15, b.d - 2 * p + 0.02, dark, { rot90: true });
+    }
+    // Door end: two leaves (seam + hinge strips) and four locking bars.
+    const end = (i % 2 ? 1 : -1) as 1 | -1;
+    const span = alongX ? b.d : b.w;
+    const fx = alongX ? b.x + end * (b.w / 2 + 0.012) : b.x, fz = alongX ? b.z : b.z + end * (b.d / 2 + 0.012);
+    const put = (a: number, w: number, h: number, yy: number, mat: "metal_dark" | "metal_painted", tint: THREE.ColorRepresentation) => {
+      if (alongX) B.box(mat, fx, yy, fz + a, 0.02, h, w, tint);
+      else B.box(mat, fx + a, yy, fz, w, h, 0.02, tint);
+    };
+    put(0, 0.03, b.h - 0.3, y + b.h / 2, "metal_dark", 0x2e2e2c);
+    for (let k = 0; k < 4; k++) put((k - 1.5) * (span / 4.4), 0.04, b.h - 0.34, y + b.h / 2, "metal_dark", 0x3a3a38);
+    for (const s of [-1, 1]) for (const yy of [0.55, b.h - 0.55]) put(s * (span / 2 - 0.25), 0.16, 0.06, y + yy, "metal_painted", dark);
+    // Grime: rust bleeding down from the roof edge and dirt splashed up the base.
+    if (y === 0) for (const [k, f] of facades(b.x, b.z, b.w, b.d, 0).entries()) {
+      const L = k % 2 === 0 ? b.w : b.d;
+      wallDecal(B, f, "baseDirt", L / 2, 0.55, L, 1.1, 0xffffff, 0.022);
+      if (r() < 0.6) wallDecal(B, f, "leak", 0.6 + r() * (L - 1.2), b.h - 0.7, 0.8 + r() * 0.6, 1.3, 0xffffff, 0.024);
+    }
+  });
+
   // ---- Props on the gameplay boxes -------------------------------------------------
   for (const g of tagged("generator")) {
     B.box("metal_dark", g.x, 0.06, g.z, g.w + 0.3, 0.12, g.d + 0.2, 0x4a4a46);
@@ -395,7 +434,8 @@ export const dustfall: Dressing = (kit) => {
     const x = (r() * 2 - 1) * 46, z = (r() * 2 - 1) * 46;
     if (!free(x, z, 0.2)) continue;
     const k = r();
-    const kind = k < 0.18 ? "oil" : k < 0.36 ? "puddle" : k < 0.5 ? "burn" : k < 0.7 ? "sand" : k < 0.85 ? "cracks" : "specks";
+    // Dry ground: mostly sand, cracks and grit; the odd oil stain, few wet patches, rare scorch.
+    const kind = k < 0.1 ? "oil" : k < 0.16 ? "puddle" : k < 0.22 ? "burn" : k < 0.5 ? "sand" : k < 0.78 ? "cracks" : "specks";
     const s = kind === "burn" ? 3 + r() * 3 : kind === "puddle" ? 1.5 + r() * 2.5 : 1.5 + r() * 2;
     groundDecal(B, kind, x, z, s, s * (0.7 + r() * 0.5), r() * 6, 0xffffff);
   }
@@ -428,7 +468,7 @@ export const dustfall: Dressing = (kit) => {
       const x = (r() * 2 - 1) * (R - 3), z = (r() * 2 - 1) * (R - 3);
       if (!free(x, z, 1) || nearSpawn(x, z, 2)) continue;
       if (r() < 0.6) groundPatch(B, "rubble", x, z, 0.8 + r() * 1.8, 0.6 + r() * 1.4, r() * 6, 0xc8c0b0, Math.floor(r() * 1e6), 0.014);
-      else groundDecal(B, r() < 0.5 ? "baseDirt" : "puddle", x, z, 2 + r() * 3, 1.5 + r() * 2.5, r() * 6, 0xb0a898);
+      else groundDecal(B, r() < 0.8 ? "baseDirt" : "puddle", x, z, 2 + r() * 3, 1.5 + r() * 2.5, r() * 6, 0xb0a898);
     }
     // Scuffed, trampled ground round doors, crates, terminals and the tower.
     const busy = boxes.filter((b) => ["ammo", "supply", "station", "generator", "tower", "stair", "car"].includes(b.tag ?? "") || b.style === "crate");

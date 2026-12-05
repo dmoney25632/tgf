@@ -15,7 +15,14 @@ import type { CollisionWorld } from "../Collision";
  * leaves the raycast and draw lists instantly). Each drum also owns a
  * dynamic collision box so you can't walk through it or shoot past it.
  *
- * Solo / offline only: online co-op would need the host to own drum state.
+ * Online co-op (CoopSurvivalNet) is host-authoritative, like doors: every
+ * peer builds the same drums from the MapDef (index = id). A client's bullet
+ * only throws sparks and queues a request (`requests`); the host runs the
+ * rules, chains and blast damage, and broadcasts `states()` (on `version`
+ * change and now and then for late joiners), which clients `applyStates()`.
+ * The explosion's fireball, sound and shake reach clients through the normal
+ * explosion event, so a client never resolves drum damage.
+ *
  * The pure rules (damage, fuses, chains) live in `DrumRules` and are tested
  * without three.js.
  */
@@ -39,9 +46,18 @@ export const DRUM = {
   /** A blast this close lights it with a short fuse (a cluster chains; the next cluster over doesn't). */
   chainRadius: 4.0,
   chainFuse: [0.18, 0.45] as const,
+  /** Players take this share of a grenade's self-damage from a drum blast. */
+  selfScale: 0.5,
 };
 
 export type DrumState = { hp: number; fuse: number; alive: boolean };
+
+/** Wire codes for one drum in `ExplosiveDrums.states()` (append only). */
+export const DRUM_STANDING = 0, DRUM_BURNING = 1, DRUM_GONE = 2;
+/** A client mirrors a burning drum with this fuse: it never counts down there (the host says when it blows). */
+const MIRROR_FUSE = 1e9;
+/** Drum hit requests a client queues between two state messages. */
+export const MAX_DRUM_REQUESTS = 16;
 
 /** Pure drum rules: no three.js, so tests can drive them. */
 export class DrumRules {
@@ -93,6 +109,12 @@ export class DrumRules {
     const d = this.drums[i];
     return d.alive && d.fuse >= 0;
   }
+
+  /** Wire code for drum i (DRUM_STANDING / DRUM_BURNING / DRUM_GONE). */
+  code(i: number) {
+    const d = this.drums[i];
+    return !d.alive ? DRUM_GONE : d.fuse >= 0 ? DRUM_BURNING : DRUM_STANDING;
+  }
 }
 
 /** Particle emitters the drums need (EffectsPool's systems satisfy this). */
@@ -102,6 +124,7 @@ type Emitter = {
 export type DrumFx = { fire: Emitter; smoke: Emitter; sparks: Emitter };
 
 export type DrumHooks = {
+  /** A drum went off here (host / solo only: resolve the blast). */
   onExplode: (at: THREE.Vector3) => void;
   onIgnite?: (at: THREE.Vector3) => void;
   /** Flickering light while burning (FlashLights). */
@@ -181,10 +204,21 @@ export class ExplosiveDrums {
   private readonly emit: Float32Array;
   private readonly lightT: Float32Array;
   private readonly tmp = new THREE.Vector3();
+  private readonly boom = new THREE.Vector3();
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly one = new THREE.Vector3(1, 1, 1);
   private readonly yaw: number[];
+
+  // ---- Online co-op (see the header) -------------------------------------------
+  /** False on co-op clients: hits become `requests` and state comes from the host. */
+  authority = true;
+  /** Bumps whenever a drum lights or goes off (host broadcasts on change). */
+  version = 0;
+  /** Client → host: indices of drums this client's bullets hit since the last send. */
+  readonly requests: number[] = [];
+  /** Host: a drum's blast just resolved locally at `at` (teammates' damage). */
+  onBlast: ((at: THREE.Vector3) => void) | null = null;
 
   constructor(
     parent: THREE.Object3D,
@@ -199,7 +233,8 @@ export class ExplosiveDrums {
     this.boxes = this.at.map((p) =>
       collision.addDynamic(new THREE.Box3(new THREE.Vector3(p.x - DRUM.radius, p.y, p.z - DRUM.radius), new THREE.Vector3(p.x + DRUM.radius, p.y + DRUM.height, p.z + DRUM.radius))),
     );
-    const mat = new THREE.MeshStandardMaterial({ map: drumTexture(), roughness: 0.55, metalness: 0.45 });
+    // No canvas outside the browser (tests drive the class in Node).
+    const mat = new THREE.MeshStandardMaterial({ map: typeof document === "undefined" ? null : drumTexture(), roughness: 0.55, metalness: 0.45 });
     this.mesh = new THREE.InstancedMesh(drumGeometry(), mat, Math.max(1, defs.length));
     this.mesh.name = "explosive-drums";
     this.mesh.castShadow = true;
@@ -238,26 +273,90 @@ export class ExplosiveDrums {
     return -1;
   }
 
-  /** A bullet hit something at `point`: if it was a drum, damage it. */
+  get count() {
+    return this.at.length;
+  }
+
+  /** Where drum i stands (its floor centre). */
+  position(i: number): Readonly<THREE.Vector3> {
+    return this.at[i];
+  }
+
+  /** A bullet hit something at `point`: if it was a drum, damage it (clients ask the host). */
   shot(point: THREE.Vector3) {
     const i = this.drumAt(point);
     if (i < 0) return false;
-    if (this.rules.shot(i)) this.hooks.onIgnite?.(this.top(i));
+    if (this.authority) this.hit(i);
+    else if (this.requests.length < MAX_DRUM_REQUESTS) this.requests.push(i);
     // Fuel spits out of the hole.
     for (let k = 0; k < 4; k++) this.fx.sparks.spawn(point.x, point.y, point.z, (Math.random() - 0.5) * 3, 1 + Math.random() * 2, (Math.random() - 0.5) * 3, 3, 1.6, 0.6, 0.35, 0.03, 0.01, 1, 9, 0.5);
     return true;
   }
 
-  /** An explosion at `at`: light every standing drum in reach. */
+  /** Host / solo: one bullet hit on drum i (a client's request lands here too). */
+  hit(i: number) {
+    if (!this.authority || !this.rules.drums[i]?.alive) return;
+    if (this.rules.shot(i)) {
+      this.version++;
+      this.hooks.onIgnite?.(this.top(i));
+    }
+  }
+
+  /** An explosion at `at`: light every standing drum in reach (host / solo: clients mirror the result). */
   blast(at: THREE.Vector3) {
+    if (!this.authority) return;
     for (let i = 0; i < this.at.length; i++) {
       if (!this.rules.drums[i].alive) continue;
       const d = this.at[i].distanceTo(at);
       if (d < 0.05) continue; // its own blast
       const was = this.rules.burning(i);
       this.rules.blast(i, d);
-      if (!was && this.rules.burning(i)) this.hooks.onIgnite?.(this.top(i));
+      if (!was && this.rules.burning(i)) {
+        this.version++;
+        this.hooks.onIgnite?.(this.top(i));
+      }
     }
+  }
+
+  /** Host: every drum's wire code, in map order (out is reused). */
+  states(out: number[] = []) {
+    out.length = this.at.length;
+    for (let i = 0; i < this.at.length; i++) out[i] = this.rules.code(i);
+    return out;
+  }
+
+  /**
+   * Client: adopt the host's drum codes. A drum that went off just drops out
+   * (the host's explosion event brings the fireball); a lit one starts
+   * burning here and waits for the host to say it blew.
+   */
+  applyStates(codes: readonly unknown[]) {
+    if (this.authority || !Array.isArray(codes)) return;
+    let changed = false;
+    const n = Math.min(codes.length, this.at.length);
+    for (let i = 0; i < n; i++) {
+      const c = codes[i];
+      const d = this.rules.drums[i];
+      if (!d.alive) continue;
+      if (c === DRUM_GONE) {
+        d.alive = false;
+        d.fuse = -1;
+        this.collision.setDynamicEnabled(this.boxes[i], false);
+        changed = true;
+      } else if (c === DRUM_BURNING && d.fuse < 0) {
+        d.fuse = MIRROR_FUSE;
+        this.hooks.onIgnite?.(this.top(i));
+      } else if (c === DRUM_STANDING && d.fuse >= 0) d.fuse = -1;
+    }
+    if (changed) {
+      this.version++;
+      this.repack();
+    }
+  }
+
+  /** Client: hit requests since the last call (net layer). */
+  drainRequests() {
+    return this.requests.splice(0);
   }
 
   private top(i: number) {
@@ -267,10 +366,17 @@ export class ExplosiveDrums {
   update(dt: number) {
     if (dt <= 0) return;
     let changed = false;
-    for (const i of this.rules.step(dt, this.fired)) {
-      this.collision.setDynamicEnabled(this.boxes[i], false);
-      changed = true;
-      this.hooks.onExplode(this.tmp.copy(this.at[i]).setY(this.at[i].y + 0.4));
+    // Clients never count fuses down: the host's state says when a drum blows.
+    if (this.authority) {
+      for (const i of this.rules.step(dt, this.fired)) {
+        this.collision.setDynamicEnabled(this.boxes[i], false);
+        changed = true;
+        this.version++;
+        // Not `tmp`: the blast lights neighbours, and top() writes `tmp` mid-loop.
+        const at = this.boom.copy(this.at[i]).setY(this.at[i].y + 0.4);
+        this.hooks.onExplode(at);
+        this.onBlast?.(this.boom.copy(this.at[i]).setY(this.at[i].y + 0.4));
+      }
     }
     if (changed) this.repack();
     // Burning drums: a roaring flame out of the bung, black smoke, flicker light.

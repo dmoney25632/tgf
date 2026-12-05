@@ -572,6 +572,8 @@ export type StateExtras = {
   hh?: [number, number, number, number][];
   /** Door toggles (client → host; hosts that predate doors ignore it): [doorIndex, open 0/1]. */
   dr?: [number, number][];
+  /** Fuel drum hits (client → host; hosts that predate drums ignore it): drum indices in map order, one per bullet. */
+  dh?: number[];
 };
 
 /** Host → peers events on a snapshot. */
@@ -599,7 +601,14 @@ export type HostEvent =
   /** Wave banner (intro / holdout complete) with its colour. */
   | { k: "wv"; t: string; s: string; c: string }
   /** Squad incoming at (x, z) in `eta` s; `h` = heavy / boss. */
-  | { k: "sq"; x: number; z: number; l: string; h: boolean; eta: number };
+  | { k: "sq"; x: number; z: number; l: string; h: boolean; eta: number }
+  // ---- Fuel drums (added later; older clients skip unknown kinds) ----
+  /**
+   * Drum state per drum in map order (0 standing · 1 burning · 2 gone, see
+   * DRUM_* in world/interaction/explosives): on change and every couple of
+   * seconds. The blast itself travels as a normal "fx" event.
+   */
+  | { k: "drums"; s: number[] };
 
 /** `h`: the host's own player state (same encoding as StatePayload.b). */
 export type SnapshotPayload = { b: string; e?: HostEvent[]; h?: string };
