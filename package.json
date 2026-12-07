@@ -46,6 +46,6 @@
     "ktx2-encoder": "0.6.0",
     "meshoptimizer": "1.1.1",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "typescript": "^7"
   }
 }
