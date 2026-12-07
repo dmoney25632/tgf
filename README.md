@@ -8,6 +8,7 @@ No download. No launcher. **Open a link and you're in the fight.**
 
 [![▶ Play now](https://img.shields.io/badge/▶_PLAY_NOW-tgf--nine.vercel.app-e4572e?style=for-the-badge)](https://tgf-nine.vercel.app)
 
+[![Latest release](https://img.shields.io/github/v/release/dmoney25632/tgf?label=latest&color=e4572e)](https://github.com/dmoney25632/tgf/releases/latest)
 [![CI](https://github.com/dmoney25632/tgf/actions/workflows/ci.yml/badge.svg)](https://github.com/dmoney25632/tgf/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
@@ -41,6 +42,12 @@ You're a soldier holding the line against the **Ashen Front**. Pick an operator,
 | 👥 **Online co-op** | Squad up with friends, or drop into a public match already in progress |
 | 📱 **Any device** | Keyboard and mouse, gamepad, or touch controls on your phone |
 | 🔊 **Zero audio files** | Every gunshot, footstep and explosion is synthesized live in code |
+
+## 🆕 What's new
+
+**[v0.3.0 "Brennhollow"](https://github.com/dmoney25632/tgf/releases/tag/v0.3.0)**: a new home map, explosive fuel drums on every map, friends lists, parties that survive the host leaving, joining matches in progress, and an opt-in WebGPU renderer.
+
+Every release: **[Releases](https://github.com/dmoney25632/tgf/releases)** · full history: **[CHANGELOG.md](CHANGELOG.md)**
 
 ---
 
@@ -213,7 +220,7 @@ The art keeps its creators' licenses (CC0, CC BY and MIT). Textures, models and 
 
 <br>
 
-**[▶ Play Iron Horizon](https://tgf-nine.vercel.app)** · **[Report a bug](https://github.com/dmoney25632/tgf/issues/new/choose)** · **[Contribute](CONTRIBUTING.md)**
+**[▶ Play Iron Horizon](https://tgf-nine.vercel.app)** · **[Releases](https://github.com/dmoney25632/tgf/releases)** · **[Report a bug](https://github.com/dmoney25632/tgf/issues/new/choose)** · **[Contribute](CONTRIBUTING.md)**
 
 If you like it, drop a ⭐. It helps other people find the game.
 

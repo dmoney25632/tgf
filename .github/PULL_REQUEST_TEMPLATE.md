@@ -8,6 +8,7 @@ Closes #
 
 - [ ] `npm run typecheck && npm run lint && npm test` pass
 - [ ] I played it in the browser (if you can see the change)
+- [ ] Player-facing changes have a line under **Unreleased** in `CHANGELOG.md`
 - [ ] New assets are credited in `public/assets/CREDITS.md` (if any)
 
 ## Screenshots or video

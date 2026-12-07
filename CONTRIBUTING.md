@@ -76,3 +76,14 @@ See the status table in [docs/RENDERING.md](docs/RENDERING.md). Each port is a f
 
 - Write short commit subjects that say what changed for the player or the developer, e.g. "Doors: synthesized hinge, latch and thud sounds".
 - Keep one topic per PR. Graphics, gameplay and infrastructure changes are easier to review on their own.
+- If your change is something players or contributors will notice, add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
+
+## Releases (maintainers)
+
+1. Move the **Unreleased** notes in `CHANGELOG.md` into a new section like `## [0.4.0] "Codename" · YYYY-MM-DD`, and update the compare links at the bottom.
+2. Bump `version` in `package.json` (`npm version 0.4.0 --no-git-tag-version`), then commit.
+3. Tag and push:
+   ```bash
+   git tag v0.4.0 && git push origin main v0.4.0
+   ```
+4. The **Release** workflow runs the checks and publishes the GitHub release, using that section of the changelog as its notes. To preview them first, run `node scripts/release-notes.mjs 0.4.0`.
