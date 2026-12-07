@@ -12,7 +12,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --experimental-transform-types --no-warnings --import ./tests/register.mjs --test tests/*.test.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "analyze": "node scripts/bundle-report.mjs",
     "assets:optimize": "scripts/optimize-assets.sh",
     "assets:ktx2": "node scripts/encode-ktx2.mjs",

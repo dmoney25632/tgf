@@ -181,7 +181,7 @@ docs/             deep-dive docs (below)
 | --- | --- |
 | `npm run dev` | Start the game at localhost:3000 |
 | `npm test` | Run every test in Node (about 20 s) |
-| `npm run typecheck` · `npm run lint` | TypeScript and ESLint |
+| `npm run typecheck` · `npm run lint` | TypeScript (generates Next route types first) and ESLint |
 | `npm run build` then `npm run analyze` | Production build, then the JS size of each route. Fails if Three.js leaks into a page bundle |
 | `npm run assets:optimize` | Re-encode new JPEGs and make 512 px versions for the Low preset (macOS) |
 | `npm run assets:ktx2 -- --write` | GPU-compressed KTX2 textures and meshopt geometry |
