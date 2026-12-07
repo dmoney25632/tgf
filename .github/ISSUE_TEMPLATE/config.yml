@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🎮 Play the game
+    url: https://tgf-nine.vercel.app
+    about: Jump straight in, no install needed.
+  - name: 🔒 Report a security problem
+    url: https://github.com/dmoney25632/tgf/security/advisories/new
+    about: Please report security issues privately, not as a public issue.

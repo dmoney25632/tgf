@@ -1,0 +1,47 @@
+name: 🐛 Bug report
+description: Something broke, looks wrong or runs badly
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting! The more of this you fill in, the faster it gets fixed.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How do we make it happen?
+      placeholder: |
+        1. Play → Survival → Brennhollow
+        2. Reach wave 3
+        3. Throw a frag at the fuel drums
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: [Survival, Missions, Co-op, Main World, Firing Range, Menus / website, Other]
+  - type: input
+    id: device
+    attributes:
+      label: Browser and device
+      placeholder: Chrome 142 on Windows 11, RTX 3060 / Safari on iPhone 16
+    validations:
+      required: true
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Renderer
+      description: Press F3 in a match to see it.
+      options: [WebGL (default), WebGPU, Not sure]
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots, video or console errors
+      description: A screenshot with the F3 overlay open is gold.

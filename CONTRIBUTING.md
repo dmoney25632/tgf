@@ -1,6 +1,24 @@
 # Contributing
 
-Thanks for helping build Iron Horizon. This page covers how to make a change and how to add the most common things.
+Thanks for helping build Iron Horizon! Everyone's welcome: first-time contributors, level designers, artists, sound nerds and people who just want to fix a typo. This page covers how to make a change and how to add the most common things.
+
+## Your first contribution, step by step
+
+1. **Pick something.** Browse [open issues](https://github.com/dmoney25632/tgf/issues), especially ones labelled [`good first issue`](https://github.com/dmoney25632/tgf/labels/good%20first%20issue). Have your own idea? [Open an issue](https://github.com/dmoney25632/tgf/issues/new/choose) first so we can chat about it before you put in the work.
+2. **Say you're on it.** Leave a comment on the issue so nobody else starts the same thing.
+3. **Fork and clone.** Click **Fork** on GitHub, then:
+   ```bash
+   git clone https://github.com/<you>/tgf.git
+   cd tgf
+   git checkout -b my-change
+   npm install && npm run dev
+   ```
+4. **Make your change** and run the checks below.
+5. **Open a pull request** against `main`. The template asks a few quick questions. CI runs the typecheck, lint and tests for you, and a maintainer will review.
+
+Stuck? Open a draft pull request or ask on the issue. Half-finished work with a question is completely fine.
+
+By contributing, you agree your code is released under the project's [MIT License](LICENSE). Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## The loop
 
